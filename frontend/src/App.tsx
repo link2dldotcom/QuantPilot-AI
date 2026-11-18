@@ -708,7 +708,7 @@ function App() {
               </section>
 
               <section className="content-grid">
-                <ScanTable results={scanResults.slice(0, 5)} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} />
+                <ScanTable results={scanResults.slice(0, 20)} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} />
                 <FactorPanel result={selectedScan} stock={selectedStock} />
               </section>
               <SyncSummary results={syncResults} />
