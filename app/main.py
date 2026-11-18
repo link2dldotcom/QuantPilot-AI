@@ -10,6 +10,7 @@ from app.schemas import StockCreate, StockOut, BacktestOut
 from app.repository import upsert_stock, get_stocks
 from app.services import (
     active_sector_top_stocks as get_active_sector_top_stocks,
+    main_board_chinext_top_stocks as get_main_board_chinext_top_stocks,
     scan_universe,
     sync_symbol,
     backtest_symbol,
@@ -86,6 +87,17 @@ def active_sector_top_stocks(
         raise HTTPException(
             status_code=502,
             detail=f"Active-sector ranking failed: {exc}",
+        ) from exc
+
+
+@app.get("/api/main-board-chinext-top-stocks")
+def main_board_chinext_top_stocks():
+    try:
+        return get_main_board_chinext_top_stocks()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Main-board/ChiNext ranking failed: {exc}",
         ) from exc
 
 

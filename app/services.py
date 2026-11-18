@@ -1,7 +1,8 @@
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from app.data_provider import (
     fetch_active_sectors,
     fetch_daily_bars,
+    fetch_main_board_chinext_stocks,
     fetch_sector_constituents,
     fetch_stock_name,
     fetch_supplemental_factors,
@@ -69,16 +70,27 @@ def score_cached_symbol(db, symbol: str, name: str | None = None):
 
 def _score_symbol(db, symbol: str, name: str | None, persist: bool):
     bars = load_bars(db, symbol)
+    response, result, latest_date = _score_bars(symbol, name, bars)
+    if result is not None and persist:
+        save_scan(db, symbol, latest_date, result)
+    return response
+
+
+def score_online_symbol(symbol: str, name: str | None = None):
+    bars = fetch_daily_bars(symbol)
+    response, _, _ = _score_bars(symbol, name, bars)
+    return response
+
+
+def _score_bars(symbol: str, name: str | None, bars):
     if len(bars) < settings.min_history_days:
         return {
             "symbol": symbol, "name": name, "status": "insufficient_data",
             "rows": len(bars), "required_rows": settings.min_history_days,
-        }
+        }, None, None
     enriched = add_indicators(bars)
     result = score_latest(enriched)
     latest_date = enriched.iloc[-1]["trade_date"]
-    if persist:
-        save_scan(db, symbol, latest_date, result)
     return {
         "symbol": symbol, "name": name, "status": "ok",
         "trade_date": str(latest_date), "close": result["metrics"]["close"],
@@ -87,7 +99,7 @@ def _score_symbol(db, symbol: str, name: str | None, persist: bool):
         "available_factors_weight_pct": result["available_factors_weight_pct"],
         "patterns": result["patterns"],
         "explanation": result["explanation"],
-    }
+    }, result, latest_date
 
 
 def active_sector_top_stocks(db, limit: int = 10, sector_limit: int = 5):
@@ -151,6 +163,48 @@ def active_sector_top_stocks(db, limit: int = 10, sector_limit: int = 5):
         "uncached_count": candidate_count - len(cached_symbols),
         "insufficient_history_count": insufficient_history_count,
         "sectors": sectors,
+        "stocks": qualified[:limit],
+    }
+
+
+def main_board_chinext_top_stocks(limit: int = 10):
+    candidates = fetch_main_board_chinext_stocks()
+    scored = []
+    insufficient_history_count = 0
+    failures = []
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        future_stocks = {
+            executor.submit(
+                score_online_symbol, stock["symbol"], stock["name"]
+            ): stock
+            for stock in candidates
+        }
+        for future in as_completed(future_stocks):
+            stock = future_stocks[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                failures.append({"symbol": stock["symbol"], "message": str(exc)})
+                continue
+            if result["status"] != "ok":
+                insufficient_history_count += 1
+                continue
+            result["board"] = stock["board"]
+            scored.append(result)
+
+    scored.sort(key=lambda result: (-result["total_score"], result["symbol"]))
+    qualified = [result for result in scored if result["total_score"] > 80]
+    return {
+        "limit": limit,
+        "minimum_score_exclusive": 80,
+        "candidate_count": len(candidates),
+        "scored_count": len(scored),
+        "qualified_count": len(qualified),
+        "insufficient_history_count": insufficient_history_count,
+        "error_count": len(failures),
+        "failures": failures[:10],
+        "data_scope": "每次筛选从行情源获取股票清单和日线；不读取或更新本地历史行情。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
         "stocks": qualified[:limit],
     }
 

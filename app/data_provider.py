@@ -76,6 +76,47 @@ def fetch_stock_name(symbol: str) -> str | None:
     return name or None
 
 
+def fetch_main_board_chinext_stocks() -> list[dict]:
+    """Fetch the current main-board and ChiNext stock universe from Eastmoney."""
+    frame = ak.stock_zh_a_spot_em()
+    if frame is None or frame.empty:
+        raise ValueError("Eastmoney returned no A-share spot data")
+
+    required = {"代码", "名称"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"A-share spot response missing columns: {sorted(missing)}")
+
+    stocks_by_symbol = {}
+    for item in frame[["代码", "名称"]].dropna(subset=["代码"]).to_dict("records"):
+        symbol = str(item["代码"]).strip()
+        if symbol.endswith(".0"):
+            symbol = symbol[:-2]
+        if not symbol.isdigit():
+            continue
+        symbol = symbol.zfill(6)
+        if len(symbol) != 6:
+            continue
+
+        if symbol.startswith(("000", "001", "002", "003", "600", "601", "603", "605")):
+            board = "主板"
+        elif symbol.startswith(("300", "301")):
+            board = "创业板"
+        else:
+            continue
+
+        name = None if pd.isna(item["名称"]) else str(item["名称"]).strip()
+        stocks_by_symbol[symbol] = {
+            "symbol": symbol,
+            "name": name or None,
+            "board": board,
+        }
+
+    if not stocks_by_symbol:
+        raise ValueError("A-share spot data contained no main-board or ChiNext stocks")
+    return [stocks_by_symbol[symbol] for symbol in sorted(stocks_by_symbol)]
+
+
 def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
     """Fetch recent chip concentration and main-fund flow data from AkShare."""
     data = pd.DataFrame(columns=["trade_date"])

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'active-sectors' | 'backtest' | 'stocks'
-type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'backtest' | 'save-stock' | 'delete-stock' | null
+type View = 'overview' | 'scan' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
+type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -109,6 +109,31 @@ type ActiveSectorResult = {
   stocks: ActiveSectorStock[]
 }
 
+type BoardRankStock = {
+  board: string
+  symbol: string
+  name: string | null
+  trade_date: string
+  close: number
+  total_score: number
+  signal: string
+  available_factors_weight_pct: number
+  patterns: string[]
+}
+
+type BoardRankingResult = {
+  limit: number
+  minimum_score_exclusive: number
+  candidate_count: number
+  scored_count: number
+  qualified_count: number
+  insufficient_history_count: number
+  error_count: number
+  failures: { symbol: string; message: string }[]
+  data_scope: string
+  stocks: BoardRankStock[]
+}
+
 const pageDate = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: 'long',
@@ -193,6 +218,7 @@ function App() {
   const [stocks, setStocks] = useState<Stock[]>([])
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
   const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
+  const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(null)
   const [selectedSymbol, setSelectedSymbol] = useState('')
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
   const [busy, setBusy] = useState<BusyAction>(null)
@@ -293,6 +319,22 @@ function App() {
       setNotice(`已完成活跃板块排行，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '活跃板块排行失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runBoardRanking() {
+    setBusy('board-stocks')
+    setError('')
+    setNotice('')
+    setBoardRankingResult(null)
+    try {
+      const result = await request<BoardRankingResult>('/api/main-board-chinext-top-stocks')
+      setBoardRankingResult(result)
+      setNotice(`筛选完成，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票${result.error_count > 0 ? `，${result.error_count} 只行情获取失败` : ''}`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '主板和创业板筛选失败')
     } finally {
       setBusy(null)
     }
@@ -464,6 +506,7 @@ function App() {
     { id: 'overview', label: '总览', icon: 'grid' },
     { id: 'scan', label: '策略扫描', icon: 'scan' },
     { id: 'active-sectors', label: '活跃板块', icon: 'chart' },
+    { id: 'board-stocks', label: '高分选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
   ]
@@ -472,6 +515,7 @@ function App() {
     overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
     'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
+    'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '在线获取主板和创业板日线并筛选评分大于80的前10只，不使用本地历史行情。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
@@ -608,6 +652,14 @@ function App() {
               result={activeSectorResult}
               busy={busy === 'active-sectors'}
               onRun={() => void runActiveSectorRanking()}
+            />
+          )}
+
+          {view === 'board-stocks' && (
+            <BoardStocksRanking
+              result={boardRankingResult}
+              busy={busy === 'board-stocks'}
+              onRun={() => void runBoardRanking()}
             />
           )}
 
@@ -759,6 +811,71 @@ function ActiveSectorRanking({ result, busy, onRun }: {
         </>
       ) : (
         <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>查找活跃板块中评分大于70的前十只股票</h3><p>刷新后获取当前行业与概念板块活跃度，并在本地已缓存的成分股中复用策略评分。只返回评分严格大于70的股票；未缓存股票不会自动批量下载行情。</p></div>
+      )}
+    </>
+  )
+}
+
+function BoardStocksRanking({ result, busy, onRun }: {
+  result: BoardRankingResult | null
+  busy: boolean
+  onRun: () => void
+}) {
+  return (
+    <>
+      <section className="toolbar-panel">
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>主板与创业板高分筛选</strong><p>每次在线获取日线数据，不读取本地历史行情；严格筛选评分大于80的前10只。</p></div></div>
+        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '筛选中…' : '开始筛选'}</button>
+      </section>
+
+      {result ? (
+        <>
+          <section className="stats-grid">
+            <StatCard label="候选股票" value={String(result.candidate_count)} detail="行情源实时返回的两个板块股票" icon="stocks" tone="blue" />
+            <StatCard label="有效评分" value={String(result.scored_count)} detail={`在线历史不足 ${result.insufficient_history_count} 只`} icon="scan" tone="violet" />
+            <StatCard label={`评分大于${result.minimum_score_exclusive}`} value={String(result.qualified_count)} detail={`合计最多返回 ${result.limit} 只`} icon="chart" tone="green" />
+            <StatCard label="行情获取失败" value={String(result.error_count)} detail="行情源请求失败或评分异常" icon="sync" tone="amber" />
+          </section>
+
+          <section className="panel active-sector-panel">
+            <PanelHeading title={`评分大于80的前${result.limit}名`} subtitle="主板和创业板合并排名，按总分从高到低排序" />
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>排名</th><th>板块</th><th>股票</th><th>评分</th><th>信号</th><th>覆盖率</th><th>日期</th></tr></thead>
+                <tbody>
+                  {result.stocks.map((stock, index) => (
+                    <tr key={stock.symbol}>
+                      <td className="date-cell">{index + 1}</td>
+                      <td><span className="group-pill">{stock.board}</span></td>
+                      <td><div className="stock-link"><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></div></td>
+                      <td><ScoreBadge score={stock.total_score} /></td>
+                      <td><span className={`signal-pill ${stock.signal}`}>{signalLabel(stock.signal)}</span></td>
+                      <td><span className={`coverage ${stock.available_factors_weight_pct === 100 ? 'full' : ''}`}>{formatNumber(stock.available_factors_weight_pct, 0)}%</span></td>
+                      <td className="date-cell">{stock.trade_date}</td>
+                    </tr>
+                  ))}
+                  {result.stocks.length === 0 && (
+                    <tr><td colSpan={7}>
+                      <EmptyState
+                        title={result.scored_count === 0 ? '暂无有效在线评分' : '暂无评分大于80的股票'}
+                        detail={result.scored_count === 0 ? '行情源未返回足够的在线历史日线，或请求失败。' : '符合分数阈值的股票不足时不会补入低分股票。'}
+                      />
+                    </td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footnote">{result.data_scope}</div>
+            {result.error_count > 0 && (
+              <div className="table-footnote">
+                获取失败示例：{result.failures.slice(0, 5).map((failure) => `${failure.symbol}：${failure.message}`).join('；')}
+                {result.error_count > result.failures.length ? `；仅展示前${result.failures.length}项` : ''}
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="scan" /></div><h3>查找主板和创业板中评分大于80的前十只股票</h3><p>点击开始筛选后，会从行情源获取全部候选股的最新日线，并复用现有评分模型在线计算；不会读取或更新本地历史行情。评分超过80的股票不足10只时只展示实际达标结果，行情请求可能耗时较长或受到限流。</p></div>
       )}
     </>
   )
