@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import './App.css'
 
 type View = 'overview' | 'scan' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
-type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'save-stock' | 'delete-stock' | null
+type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -42,6 +42,7 @@ type BacktestTrade = {
 
 type BacktestResult = {
   symbol: string
+  stock_name?: string | null
   strategy: string
   entry_rule: string
   exit_rule: string
@@ -60,6 +61,14 @@ type BacktestResult = {
   start_date: string
   end_date: string
   trades: BacktestTrade[]
+}
+
+type BacktestRecommendation = {
+  entry_score_threshold: number
+  exit_score_threshold: number
+  tested_combinations: number
+  estimated_total_return_pct: number
+  backtest: BacktestResult
 }
 
 type SyncResult = {
@@ -284,6 +293,7 @@ function Icon({ name }: { name: string }) {
     sync: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.64 5.64l2.12 2.12 M16.24 16.24l2.12 2.12 M18.36 5.64l-2.12 2.12 M7.76 16.24l-2.12 2.12 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
     plus: 'M12 5v14 M5 12h14',
     arrow: 'M5 12h14 M13 6l6 6-6 6',
+    download: 'M12 3v12 M7 10l5 5 5-5 M5 21h14',
   }
   return (
     <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -307,6 +317,8 @@ function App() {
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
   const [initialCapital, setInitialCapital] = useState('100000')
   const [costRate, setCostRate] = useState('0.001')
+  const [entryScoreThreshold, setEntryScoreThreshold] = useState('65')
+  const [exitScoreThreshold, setExitScoreThreshold] = useState('50')
   const [newSymbol, setNewSymbol] = useState('')
   const [newName, setNewName] = useState('')
   const [newGroup, setNewGroup] = useState('watchlist')
@@ -452,6 +464,20 @@ function App() {
       setError('请先选择或添加一只股票')
       return
     }
+    const entryThreshold = Number(entryScoreThreshold)
+    const exitThreshold = Number(exitScoreThreshold)
+    if (!entryScoreThreshold.trim() || !Number.isInteger(entryThreshold) || entryThreshold < 0 || entryThreshold > 100) {
+      setError('买入评分阈值必须是0到100之间的整数')
+      return
+    }
+    if (!exitScoreThreshold.trim() || !Number.isInteger(exitThreshold) || exitThreshold < 0 || exitThreshold > 100) {
+      setError('卖出评分阈值必须是0到100之间的整数')
+      return
+    }
+    if (exitThreshold >= entryThreshold) {
+      setError('卖出评分阈值必须低于买入评分阈值')
+      return
+    }
     setBusy('backtest')
     setError('')
     setNotice('')
@@ -460,12 +486,85 @@ function App() {
         symbol: selectedSymbol,
         initial_capital: initialCapital,
         cost_rate: costRate,
+        entry_score_threshold: entryScoreThreshold,
+        exit_score_threshold: exitScoreThreshold,
       })
       setBacktestResult(await request<BacktestResult>(`/api/backtest?${params}`))
       setNotice('回测完成')
     } catch (cause) {
       setBacktestResult(null)
       setError(cause instanceof Error ? cause.message : '回测失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function recommendBacktestConditions() {
+    if (!selectedSymbol) {
+      setError('请先选择或添加一只股票')
+      return
+    }
+    setBusy('backtest-recommend')
+    setError('')
+    setNotice('')
+    try {
+      const params = new URLSearchParams({
+        symbol: selectedSymbol,
+        initial_capital: initialCapital,
+        cost_rate: costRate,
+      })
+      const recommendation = await request<BacktestRecommendation>(`/api/backtest/recommend?${params}`)
+      setEntryScoreThreshold(String(recommendation.entry_score_threshold))
+      setExitScoreThreshold(String(recommendation.exit_score_threshold))
+      setBacktestResult(recommendation.backtest)
+      const totalProfit = recommendation.backtest.ending_equity - recommendation.backtest.initial_capital
+      const profitLabel = `${totalProfit >= 0 ? '+' : '-'}${formatMoney(Math.abs(totalProfit))}`
+      setNotice(`历史区间测试${recommendation.tested_combinations}组条件，收益最高为买入总分≥${recommendation.entry_score_threshold}、卖出总分<${recommendation.exit_score_threshold}，总收益${profitLabel}（${formatNumber(recommendation.backtest.total_return_pct)}%）；已应用条件并显示回测结果。历史表现可能过拟合，不代表未来收益。`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '回测条件推荐失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function exportBacktest() {
+    if (!backtestResult) return
+    setBusy('backtest-export')
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch('/api/backtest/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backtestResult),
+      })
+      if (!response.ok) {
+        const data: unknown = await response.json().catch(() => null)
+        const body = typeof data === 'object' && data !== null ? data as Record<string, unknown> : null
+        const detail = body?.detail
+        const message = typeof detail === 'string'
+          ? detail
+          : detail
+            ? JSON.stringify(detail)
+            : `导出失败（HTTP ${response.status}）`
+        throw new Error(message)
+      }
+
+      const fileUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = fileUrl
+      const stockName = (backtestResult.stock_name ?? '')
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+        .trim()
+        .replace(/[. ]+$/g, '') || '未知股票'
+      link.download = `backtest-${backtestResult.symbol}-${stockName}-${backtestResult.start_date}-${backtestResult.end_date}.xlsx`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000)
+      setNotice('回测结果已导出为 Excel')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '回测结果导出失败')
     } finally {
       setBusy(null)
     }
@@ -751,9 +850,17 @@ function App() {
               symbol={selectedSymbol}
               capital={initialCapital}
               costRate={costRate}
+              entryScoreThreshold={entryScoreThreshold}
+              exitScoreThreshold={exitScoreThreshold}
               busy={busy === 'backtest'}
+              recommendationBusy={busy === 'backtest-recommend'}
+              exportBusy={busy === 'backtest-export'}
               onCapitalChange={setInitialCapital}
               onCostRateChange={setCostRate}
+              onEntryScoreThresholdChange={setEntryScoreThreshold}
+              onExitScoreThresholdChange={setExitScoreThreshold}
+              onRecommend={recommendBacktestConditions}
+              onExport={exportBacktest}
               onRun={() => void runBacktest()}
             />
           )}
@@ -1075,14 +1182,22 @@ function SyncSummary({ results }: { results: SyncResult[] }) {
   )
 }
 
-function BacktestView({ result, symbol, capital, costRate, busy, onCapitalChange, onCostRateChange, onRun }: {
+function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
   result: BacktestResult | null
   symbol: string
   capital: string
   costRate: string
+  entryScoreThreshold: string
+  exitScoreThreshold: string
   busy: boolean
+  recommendationBusy: boolean
+  exportBusy: boolean
   onCapitalChange: (value: string) => void
   onCostRateChange: (value: string) => void
+  onEntryScoreThresholdChange: (value: string) => void
+  onExitScoreThresholdChange: (value: string) => void
+  onRecommend: () => void
+  onExport: () => void
   onRun: () => void
 }) {
   return (
@@ -1092,15 +1207,18 @@ function BacktestView({ result, symbol, capital, costRate, busy, onCapitalChange
         <div className="control-fields">
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
           <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
-          <button className="button button-primary" onClick={onRun} disabled={busy || !symbol}><Icon name="chart" />{busy ? '回测计算中…' : '运行回测'}</button>
+          <label>买入评分阈值<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
+          <label>卖出评分阈值<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
+          <button className="button button-ghost" onClick={onRecommend} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{recommendationBusy ? '寻优中…' : '推荐条件'}</button>
+          <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? '回测计算中…' : '运行回测'}</button>
         </div>
-        <div className="strategy-note"><span>买入</span>总分 ≥ 65 <i /> <span>卖出</span>总分 &lt; 50 <i /> <span>成交</span>次日开盘</div>
+        <div className="strategy-note"><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</div>
       </section>
 
       {result ? (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="总收益" value={`${result.total_return_pct >= 0 ? '+' : ''}${formatNumber(result.total_return_pct)}%`} detail={`${formatMoney(result.initial_capital)} → ${formatMoney(result.ending_equity)}`} tone={result.total_return_pct >= 0 ? 'positive' : 'negative'} />
+            <BacktestStat label="总收益金额" value={`${result.total_return_pct >= 0 ? '+' : '-'}${formatMoney(Math.abs(result.ending_equity - result.initial_capital))}`} detail={`${result.total_return_pct >= 0 ? '+' : ''}${formatNumber(result.total_return_pct)}% · ${formatMoney(result.initial_capital)} → ${formatMoney(result.ending_equity)}`} tone={result.total_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="年化收益" value={`${result.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(result.annualized_return_pct)}%`} detail="按252个交易日年化" tone={result.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="最大回撤" value={`${formatNumber(result.max_drawdown_pct)}%`} detail="按每日收盘权益计算" tone="negative" />
             <BacktestStat label="胜率" value={result.win_rate_pct === null ? '—' : `${formatNumber(result.win_rate_pct)}%`} detail={`${result.winning_trades} 盈 / ${result.losing_trades} 亏`} tone="neutral" />
@@ -1108,7 +1226,11 @@ function BacktestView({ result, symbol, capital, costRate, busy, onCapitalChange
           </section>
           <section className="content-grid backtest-grid">
             <div className="panel trade-panel">
-              <PanelHeading title="逐笔交易" subtitle={`${result.symbol} · ${result.start_date} 至 ${result.end_date}`} />
+              <PanelHeading
+                title="逐笔交易"
+                subtitle={`${result.symbol} · ${result.start_date} 至 ${result.end_date}`}
+                action={<button className="button button-ghost button-small" onClick={onExport} disabled={busy || recommendationBusy || exportBusy}><Icon name="download" />{exportBusy ? '导出中…' : '导出 Excel'}</button>}
+              />
               <div className="table-scroll">
                 <table className="data-table">
                   <thead><tr><th>开仓日</th><th>平仓日</th><th>买入价</th><th>卖出价</th><th>收益</th><th>回报率</th><th>离场原因</th></tr></thead>
@@ -1130,7 +1252,7 @@ function BacktestView({ result, symbol, capital, costRate, busy, onCapitalChange
             <aside className="panel backtest-method">
               <PanelHeading title="策略规则" subtitle="本次回测使用的执行假设" />
               <div className="rule-list"><div><span className="rule-index">01</span><p><strong>入场条件</strong><small>{result.entry_rule}</small></p></div><div><span className="rule-index">02</span><p><strong>离场条件</strong><small>{result.exit_rule}</small></p></div><div><span className="rule-index">03</span><p><strong>成交方式</strong><small>信号次日开盘 · 单标的全仓</small></p></div><div><span className="rule-index">04</span><p><strong>交易成本</strong><small>买卖每边 {formatNumber(result.cost_per_side_pct, 3)}%</small></p></div></div>
-              <div className="disclaimer"><strong>结果说明</strong><p>历史回测不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。</p></div>
+              <div className="disclaimer"><strong>结果说明</strong><p>推荐条件按当前历史区间收益择优，可能过拟合，不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。</p></div>
             </aside>
           </section>
         </>

@@ -1,5 +1,6 @@
 import argparse
 from app.db import init_db, SessionLocal
+from app.backtest import ENTRY_SCORE, EXIT_SCORE
 from app.repository import upsert_stock, get_stocks
 from app.services import sync_symbol, scan_universe, backtest_symbol
 
@@ -27,6 +28,8 @@ def main():
     backtest.add_argument("--symbol", required=True)
     backtest.add_argument("--initial-capital", type=float, default=100_000)
     backtest.add_argument("--cost-rate", type=float, default=0.001)
+    backtest.add_argument("--entry-score-threshold", type=int, default=ENTRY_SCORE)
+    backtest.add_argument("--exit-score-threshold", type=int, default=EXIT_SCORE)
 
     args = parser.parse_args()
     init_db()
@@ -57,6 +60,8 @@ def main():
                     args.symbol,
                     initial_capital=args.initial_capital,
                     cost_rate=args.cost_rate,
+                    entry_score_threshold=args.entry_score_threshold,
+                    exit_score_threshold=args.exit_score_threshold,
                 )
             )
 

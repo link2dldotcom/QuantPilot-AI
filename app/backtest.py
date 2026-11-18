@@ -11,17 +11,10 @@ EXIT_SCORE = 50
 TRADING_DAYS_PER_YEAR = 252
 
 
-def backtest_bars(
+def _prepare_backtest_data(
     bars: pd.DataFrame,
-    initial_capital: float = 100_000,
-    cost_rate: float = 0.001,
-    minimum_history_days: int = 60,
-) -> dict:
-    """Backtest the score-threshold strategy using next-session open fills."""
-    if not math.isfinite(initial_capital) or initial_capital <= 0:
-        raise ValueError("initial_capital must be a finite positive number")
-    if not math.isfinite(cost_rate) or not 0 <= cost_rate < 1:
-        raise ValueError("cost_rate must be finite and between 0 and 1")
+    minimum_history_days: int,
+) -> pd.DataFrame:
     if minimum_history_days < 1:
         raise ValueError("minimum_history_days must be positive")
     if len(bars) < minimum_history_days:
@@ -46,9 +39,45 @@ def backtest_bars(
     ):
         raise ValueError("Backtest OHLCV values must be finite")
 
-    data = add_indicators(data)
+    data = add_indicators(data).reset_index(drop=True)
     if (data[["open", "close"]] <= 0).any().any():
         raise ValueError("Backtest open and close prices must be positive")
+    return data
+
+
+def _calculate_historical_scores(
+    data: pd.DataFrame,
+    minimum_history_days: int,
+) -> list[float | None]:
+    scores: list[float | None] = [None] * len(data)
+    for index in range(minimum_history_days - 1, len(data) - 1):
+        scores[index] = float(
+            score_latest(data.iloc[: index + 1])["total_score"]
+        )
+    return scores
+
+
+def backtest_bars(
+    bars: pd.DataFrame,
+    initial_capital: float = 100_000,
+    cost_rate: float = 0.001,
+    minimum_history_days: int = 60,
+    entry_score_threshold: int = ENTRY_SCORE,
+    exit_score_threshold: int = EXIT_SCORE,
+) -> dict:
+    """Backtest the score-threshold strategy using next-session open fills."""
+    if not math.isfinite(initial_capital) or initial_capital <= 0:
+        raise ValueError("initial_capital must be a finite positive number")
+    if not math.isfinite(cost_rate) or not 0 <= cost_rate < 1:
+        raise ValueError("cost_rate must be finite and between 0 and 1")
+    if not 0 <= entry_score_threshold <= 100:
+        raise ValueError("entry_score_threshold must be between 0 and 100")
+    if not 0 <= exit_score_threshold <= 100:
+        raise ValueError("exit_score_threshold must be between 0 and 100")
+    if exit_score_threshold >= entry_score_threshold:
+        raise ValueError("exit_score_threshold must be less than entry_score_threshold")
+    data = _prepare_backtest_data(bars, minimum_history_days)
+    scores = _calculate_historical_scores(data, minimum_history_days)
 
     cash = float(initial_capital)
     shares = 0.0
@@ -90,10 +119,12 @@ def backtest_bars(
 
         if index < minimum_history_days - 1 or index >= len(data) - 1:
             continue
-        score = score_latest(data.iloc[: index + 1])["total_score"]
-        if shares == 0 and score >= ENTRY_SCORE:
+        score = scores[index]
+        if score is None:
+            continue
+        if shares == 0 and score >= entry_score_threshold:
             pending_action = "buy"
-        elif shares > 0 and score < EXIT_SCORE:
+        elif shares > 0 and score < exit_score_threshold:
             pending_action = "sell"
 
     if shares > 0:
@@ -133,8 +164,8 @@ def backtest_bars(
 
     return {
         "strategy": "score_threshold",
-        "entry_rule": f"score >= {ENTRY_SCORE}",
-        "exit_rule": f"score < {EXIT_SCORE}",
+        "entry_rule": f"score >= {entry_score_threshold}",
+        "exit_rule": f"score < {exit_score_threshold}",
         "execution": "next_open",
         "initial_capital": round(initial_capital, 2),
         "ending_equity": round(cash, 2),
@@ -153,6 +184,104 @@ def backtest_bars(
         "end_date": str(data.iloc[-1]["trade_date"]),
         "trades": trades,
     }
+
+
+def recommend_backtest_conditions(
+    bars: pd.DataFrame,
+    initial_capital: float = 100_000,
+    cost_rate: float = 0.001,
+    minimum_history_days: int = 60,
+) -> dict:
+    """Find integer score thresholds maximizing ending equity in the given history."""
+    if not math.isfinite(initial_capital) or initial_capital <= 0:
+        raise ValueError("initial_capital must be a finite positive number")
+    if not math.isfinite(cost_rate) or not 0 <= cost_rate < 1:
+        raise ValueError("cost_rate must be finite and between 0 and 1")
+
+    data = _prepare_backtest_data(bars, minimum_history_days)
+    scores = _calculate_historical_scores(data, minimum_history_days)
+    open_prices = data["open"].tolist()
+    close_prices = data["close"].tolist()
+
+    best_rank = None
+    best_entry_threshold = None
+    best_exit_threshold = None
+    best_ending_equity = None
+    tested_combinations = 0
+
+    for entry_threshold in range(1, 101):
+        for exit_threshold in range(entry_threshold):
+            ending_equity, trade_count = _ending_equity_for_thresholds(
+                scores,
+                open_prices,
+                close_prices,
+                initial_capital,
+                cost_rate,
+                minimum_history_days,
+                entry_threshold,
+                exit_threshold,
+            )
+            rank = (
+                ending_equity,
+                -trade_count,
+                entry_threshold,
+                -exit_threshold,
+            )
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best_entry_threshold = entry_threshold
+                best_exit_threshold = exit_threshold
+                best_ending_equity = ending_equity
+            tested_combinations += 1
+
+    return {
+        "entry_score_threshold": best_entry_threshold,
+        "exit_score_threshold": best_exit_threshold,
+        "tested_combinations": tested_combinations,
+        "estimated_total_return_pct": round(
+            (best_ending_equity / initial_capital - 1) * 100, 4
+        ),
+    }
+
+
+def _ending_equity_for_thresholds(
+    scores: list[float | None],
+    open_prices: list[float],
+    close_prices: list[float],
+    initial_capital: float,
+    cost_rate: float,
+    minimum_history_days: int,
+    entry_score_threshold: int,
+    exit_score_threshold: int,
+) -> tuple[float, int]:
+    cash = initial_capital
+    shares = 0.0
+    pending_action = None
+    trade_count = 0
+
+    for index, score in enumerate(scores):
+        if pending_action == "buy":
+            shares = cash / (open_prices[index] * (1 + cost_rate))
+            cash = 0.0
+        elif pending_action == "sell":
+            cash = shares * open_prices[index] * (1 - cost_rate)
+            shares = 0.0
+            trade_count += 1
+        pending_action = None
+
+        if index < minimum_history_days - 1 or index >= len(scores) - 1:
+            continue
+        if score is None:
+            continue
+        if shares == 0 and score >= entry_score_threshold:
+            pending_action = "buy"
+        elif shares > 0 and score < exit_score_threshold:
+            pending_action = "sell"
+
+    if shares > 0:
+        cash = shares * close_prices[-1] * (1 - cost_rate)
+        trade_count += 1
+    return cash, trade_count
 
 
 def _completed_trade(

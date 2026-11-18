@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 import app.backtest as backtest_module
-from app.backtest import backtest_bars
+from app.backtest import backtest_bars, recommend_backtest_conditions
 
 
 def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
@@ -54,3 +54,71 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
         ((expected_ending_equity / 10_000) ** (252 / (rows - 1)) - 1) * 100,
         abs=0.0001,
     )
+
+    custom_result = backtest_bars(
+        frame,
+        initial_capital=10_000,
+        cost_rate=0.001,
+        entry_score_threshold=65,
+        exit_score_threshold=40,
+    )
+    assert custom_result["entry_rule"] == "score >= 65"
+    assert custom_result["exit_rule"] == "score < 40"
+    assert custom_result["trades"][1]["exit_reason"] == "end_of_period"
+
+    higher_entry_result = backtest_bars(
+        frame,
+        initial_capital=10_000,
+        entry_score_threshold=75,
+        exit_score_threshold=50,
+    )
+    assert higher_entry_result["entry_rule"] == "score >= 75"
+    assert higher_entry_result["trade_count"] == 0
+
+    with pytest.raises(ValueError, match="exit_score_threshold must be less"):
+        backtest_bars(
+            frame,
+            entry_score_threshold=50,
+            exit_score_threshold=50,
+        )
+
+
+def test_recommends_thresholds_with_highest_historical_return(monkeypatch):
+    frame = pd.DataFrame(
+        {
+            "trade_date": pd.date_range("2025-01-01", periods=4).date,
+            "open": [100.0, 100.0, 150.0, 200.0],
+            "high": [101.0, 101.0, 151.0, 201.0],
+            "low": [99.0, 99.0, 149.0, 199.0],
+            "close": [100.0, 100.0, 150.0, 200.0],
+            "volume": [1000.0] * 4,
+            "mock_score": [80.0, 10.0, 90.0, 10.0],
+        }
+    )
+    monkeypatch.setattr(backtest_module, "add_indicators", lambda bars: bars)
+    monkeypatch.setattr(
+        backtest_module,
+        "score_latest",
+        lambda history: {"total_score": history.iloc[-1]["mock_score"]},
+    )
+
+    recommendation = recommend_backtest_conditions(
+        frame,
+        initial_capital=10_000,
+        cost_rate=0,
+        minimum_history_days=1,
+    )
+
+    assert recommendation["entry_score_threshold"] == 80
+    assert recommendation["exit_score_threshold"] == 0
+    assert recommendation["tested_combinations"] == 5050
+    assert recommendation["estimated_total_return_pct"] == 100
+    result = backtest_bars(
+        frame,
+        initial_capital=10_000,
+        cost_rate=0,
+        minimum_history_days=1,
+        entry_score_threshold=recommendation["entry_score_threshold"],
+        exit_score_threshold=recommendation["exit_score_threshold"],
+    )
+    assert result["total_return_pct"] == recommendation["estimated_total_return_pct"]

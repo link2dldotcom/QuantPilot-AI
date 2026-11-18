@@ -46,6 +46,7 @@ class BacktestTradeOut(BaseModel):
 
 class BacktestOut(BaseModel):
     symbol: str
+    stock_name: str | None = None
     strategy: str
     entry_rule: str
     exit_rule: str
@@ -64,3 +65,11 @@ class BacktestOut(BaseModel):
     start_date: date
     end_date: date
     trades: list[BacktestTradeOut]
+
+
+class BacktestRecommendationOut(BaseModel):
+    entry_score_threshold: int
+    exit_score_threshold: int
+    tested_combinations: int
+    estimated_total_return_pct: float
+    backtest: BacktestOut

@@ -20,7 +20,12 @@ from app.repository import (
     add_scored_stocks_to_management,
 )
 from app.config import settings
-from app.backtest import backtest_bars
+from app.backtest import (
+    ENTRY_SCORE,
+    EXIT_SCORE,
+    backtest_bars,
+    recommend_backtest_conditions,
+)
 
 
 def sync_symbol(db, symbol: str):
@@ -229,6 +234,8 @@ def backtest_symbol(
     symbol: str,
     initial_capital: float = 100_000,
     cost_rate: float = 0.001,
+    entry_score_threshold: int = ENTRY_SCORE,
+    exit_score_threshold: int = EXIT_SCORE,
 ):
     bars = load_bars(db, symbol)
     if bars.empty:
@@ -238,5 +245,46 @@ def backtest_symbol(
         initial_capital=initial_capital,
         cost_rate=cost_rate,
         minimum_history_days=settings.min_history_days,
+        entry_score_threshold=entry_score_threshold,
+        exit_score_threshold=exit_score_threshold,
     )
-    return {"symbol": symbol, **result}
+    stock = db.get(Stock, symbol)
+    return {
+        "symbol": symbol,
+        "stock_name": stock.name if stock else None,
+        **result,
+    }
+
+
+def recommend_backtest_symbol(
+    db,
+    symbol: str,
+    initial_capital: float = 100_000,
+    cost_rate: float = 0.001,
+):
+    bars = load_bars(db, symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {symbol}; fetch data first")
+    recommendation = recommend_backtest_conditions(
+        bars,
+        initial_capital=initial_capital,
+        cost_rate=cost_rate,
+        minimum_history_days=settings.min_history_days,
+    )
+    result = backtest_bars(
+        bars,
+        initial_capital=initial_capital,
+        cost_rate=cost_rate,
+        minimum_history_days=settings.min_history_days,
+        entry_score_threshold=recommendation["entry_score_threshold"],
+        exit_score_threshold=recommendation["exit_score_threshold"],
+    )
+    stock = db.get(Stock, symbol)
+    return {
+        **recommendation,
+        "backtest": {
+            "symbol": symbol,
+            "stock_name": stock.name if stock else None,
+            **result,
+        },
+    }

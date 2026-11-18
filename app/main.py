@@ -1,12 +1,21 @@
 from pathlib import Path
+from urllib.parse import quote
 from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from app.config import settings
 from app.db import init_db, get_db
 from app.models import Stock
-from app.schemas import StockCreate, StockOut, BacktestOut
+from app.schemas import (
+    StockCreate,
+    StockOut,
+    BacktestOut,
+    BacktestRecommendationOut,
+)
+from app.backtest import ENTRY_SCORE, EXIT_SCORE
+from app.exports import create_backtest_filename, create_backtest_workbook
 from app.repository import upsert_stock, get_stocks
 from app.services import (
     active_sector_top_stocks as get_active_sector_top_stocks,
@@ -14,6 +23,7 @@ from app.services import (
     scan_universe,
     sync_symbol,
     backtest_symbol,
+    recommend_backtest_symbol,
 )
 
 
@@ -106,10 +116,63 @@ def backtest(
     symbol: str = Query(..., pattern=r"^\d{6}$"),
     initial_capital: float = Query(100_000, gt=0),
     cost_rate: float = Query(0.001, ge=0, le=0.1),
+    entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
+    exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),
     db: Session = Depends(get_db),
 ):
     try:
-        return backtest_symbol(db, symbol, initial_capital, cost_rate)
+        return backtest_symbol(
+            db,
+            symbol,
+            initial_capital,
+            cost_rate,
+            entry_score_threshold,
+            exit_score_threshold,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post(
+    "/api/backtest/export",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            }
+        }
+    },
+)
+def export_backtest(payload: BacktestOut) -> StreamingResponse:
+    workbook = create_backtest_workbook(payload)
+    filename = create_backtest_filename(payload)
+    fallback_filename = (
+        f"backtest-{payload.symbol}-{payload.start_date}-{payload.end_date}.xlsx"
+    )
+    return StreamingResponse(
+        workbook,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{fallback_filename}"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            )
+        },
+    )
+
+
+@app.get("/api/backtest/recommend", response_model=BacktestRecommendationOut)
+def recommend_backtest_conditions(
+    symbol: str = Query(..., pattern=r"^\d{6}$"),
+    initial_capital: float = Query(100_000, gt=0),
+    cost_rate: float = Query(0.001, ge=0, le=0.1),
+    db: Session = Depends(get_db),
+):
+    try:
+        return recommend_backtest_symbol(db, symbol, initial_capital, cost_rate)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
