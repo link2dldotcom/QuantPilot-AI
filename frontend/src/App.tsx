@@ -1,0 +1,953 @@
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import './App.css'
+
+type View = 'overview' | 'scan' | 'active-sectors' | 'backtest' | 'stocks'
+type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'backtest' | 'save-stock' | 'delete-stock' | null
+
+type Stock = {
+  symbol: string
+  name: string | null
+  group: string
+  quantity: number
+  cost_price: number | null
+  enabled: boolean
+}
+
+type ScanResult = {
+  symbol: string
+  name: string | null
+  status: string
+  trade_date?: string
+  close?: number
+  total_score?: number
+  signal?: string
+  factor_scores?: Record<string, number | null>
+  available_factors_weight_pct?: number
+  metrics?: Record<string, number | null>
+  patterns?: string[]
+  explanation?: string[]
+  rows?: number
+  required_rows?: number
+}
+
+type BacktestTrade = {
+  entry_date: string
+  exit_date: string
+  entry_price: number
+  exit_price: number
+  pnl: number
+  return_pct: number
+  exit_reason: string
+}
+
+type BacktestResult = {
+  symbol: string
+  strategy: string
+  entry_rule: string
+  exit_rule: string
+  execution: string
+  initial_capital: number
+  ending_equity: number
+  total_return_pct: number
+  annualized_return_pct: number
+  max_drawdown_pct: number
+  win_rate_pct: number | null
+  profit_loss_ratio: number | null
+  trade_count: number
+  winning_trades: number
+  losing_trades: number
+  cost_per_side_pct: number
+  start_date: string
+  end_date: string
+  trades: BacktestTrade[]
+}
+
+type SyncResult = {
+  symbol: string
+  name?: string | null
+  status: string
+  rows?: number
+  supplemental_rows?: number
+  latest_date?: string
+  warnings?: string[]
+  message?: string
+}
+
+type ActiveSector = {
+  type: 'industry' | 'concept'
+  name: string
+  pct_change: number | null
+  turnover_rate: number
+  constituent_count: number
+  cached_count: number
+  scored_count: number
+}
+
+type ActiveSectorStock = {
+  symbol: string
+  name: string | null
+  sectors: { type: 'industry' | 'concept'; name: string }[]
+  trade_date: string
+  close: number
+  total_score: number
+  signal: string
+  available_factors_weight_pct: number
+  patterns: string[]
+}
+
+type ActiveSectorResult = {
+  limit: number
+  sector_limit: number
+  minimum_score_exclusive: number
+  data_scope: string
+  candidate_count: number
+  scored_count: number
+  qualified_count: number
+  uncached_count: number
+  insufficient_history_count: number
+  sectors: ActiveSector[]
+  stocks: ActiveSectorStock[]
+}
+
+const pageDate = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+}).format(new Date())
+
+const factorLabels: Record<string, string> = {
+  trend: '趋势',
+  volume_price: '量价',
+  turnover: '换手率',
+  momentum: '动量',
+  risk: '风险',
+  chip_concentration: '筹码集中度',
+  main_fund_flow: '主力资金',
+}
+
+const signalLabels: Record<string, string> = {
+  strong_watch: '强势候选',
+  watch: '重点观察',
+  wait: '等待确认',
+  avoid: '暂不考虑',
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  })
+  const data: unknown = await response.json().catch(() => null)
+
+  if (!response.ok) {
+    const body = typeof data === 'object' && data !== null ? data as Record<string, unknown> : null
+    const detail = body?.detail
+    const message = typeof detail === 'string'
+      ? detail
+      : detail
+        ? JSON.stringify(detail)
+        : `请求失败（HTTP ${response.status}）`
+    throw new Error(message)
+  }
+
+  return data as T
+}
+
+function formatNumber(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: digits })
+}
+
+function formatMoney(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return `¥${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
+}
+
+function signalLabel(signal: string | undefined): string {
+  return signal ? signalLabels[signal] ?? signal : '—'
+}
+
+function Icon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    grid: 'M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z',
+    scan: 'M4 7V4h3 M17 4h3v3 M20 17v3h-3 M7 20H4v-3 M7 12h10 M12 7v10',
+    chart: 'M4 19V5 M4 19h17 M8 15l3-4 3 2 5-7',
+    stocks: 'M4 20V8l8-5 8 5v12z M9 20v-6h6v6 M8 9h.01 M16 9h.01',
+    refresh: 'M20 7v5h-5 M4 17v-5h5 M5.5 9A7 7 0 0 1 18 6l2 2 M4 16l2 2a7 7 0 0 0 12.5-3',
+    sync: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.64 5.64l2.12 2.12 M16.24 16.24l2.12 2.12 M18.36 5.64l-2.12 2.12 M7.76 16.24l-2.12 2.12 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+    plus: 'M12 5v14 M5 12h14',
+    arrow: 'M5 12h14 M13 6l6 6-6 6',
+  }
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={paths[name] ?? paths.grid} />
+    </svg>
+  )
+}
+
+function App() {
+  const [view, setView] = useState<View>('overview')
+  const [stocks, setStocks] = useState<Stock[]>([])
+  const [scanResults, setScanResults] = useState<ScanResult[]>([])
+  const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
+  const [selectedSymbol, setSelectedSymbol] = useState('')
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState<BusyAction>(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [syncResults, setSyncResults] = useState<SyncResult[]>([])
+  const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
+  const [initialCapital, setInitialCapital] = useState('100000')
+  const [costRate, setCostRate] = useState('0.001')
+  const [newSymbol, setNewSymbol] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newGroup, setNewGroup] = useState('watchlist')
+  const [newQuantity, setNewQuantity] = useState('0')
+  const [newCostPrice, setNewCostPrice] = useState('')
+  const [editingSymbol, setEditingSymbol] = useState<string | null>(null)
+  const [stockScoreSort, setStockScoreSort] = useState<'asc' | 'desc' | null>(null)
+
+  const selectedStock = stocks.find((stock) => stock.symbol === selectedSymbol)
+  const selectedScan = scanResults.find((result) => result.symbol === selectedSymbol)
+  const recentReturn = selectedScan?.metrics?.return_5d
+  const successfulScans = scanResults.filter((result) => result.status === 'ok')
+  const topScan = useMemo(
+    () => [...successfulScans].sort((a, b) => (b.total_score ?? -1) - (a.total_score ?? -1))[0],
+    [successfulScans],
+  )
+  const sortedStocks = useMemo(() => {
+    if (!stockScoreSort) return stocks
+
+    return [...stocks].sort((a, b) => {
+      const aResult = scanResults.find((result) => result.symbol === a.symbol)
+      const bResult = scanResults.find((result) => result.symbol === b.symbol)
+      const aScore = aResult?.status === 'ok' && typeof aResult.total_score === 'number' ? aResult.total_score : null
+      const bScore = bResult?.status === 'ok' && typeof bResult.total_score === 'number' ? bResult.total_score : null
+
+      if (aScore === null && bScore === null) return a.symbol.localeCompare(b.symbol, 'zh-CN')
+      if (aScore === null) return 1
+      if (bScore === null) return -1
+      return stockScoreSort === 'desc' ? bScore - aScore : aScore - bScore
+    })
+  }, [stocks, scanResults, stockScoreSort])
+
+  async function loadScanResults() {
+    const results = await request<ScanResult[]>('/api/scan')
+    setScanResults(results)
+  }
+
+  useEffect(() => {
+    let active = true
+    async function loadInitialData() {
+      const [stocksResult, scanResult, healthResult] = await Promise.allSettled([
+        request<Stock[]>('/api/stocks'),
+        request<ScanResult[]>('/api/scan'),
+        request<{ status: string }>('/health'),
+      ])
+      if (!active) return
+
+      if (stocksResult.status === 'fulfilled') {
+        const items = stocksResult.value
+        setStocks(items)
+        if (items.length > 0) setSelectedSymbol((current) => current || items[0].symbol)
+      } else {
+        setError(stocksResult.reason instanceof Error ? stocksResult.reason.message : '无法读取股票列表')
+      }
+      if (scanResult.status === 'fulfilled') {
+        setScanResults(scanResult.value)
+      } else if (stocksResult.status === 'fulfilled') {
+        setError(scanResult.reason instanceof Error ? scanResult.reason.message : '无法读取扫描结果')
+      }
+      setApiOnline(healthResult.status === 'fulfilled')
+    }
+
+    void loadInitialData()
+    return () => { active = false }
+  }, [])
+
+  async function runScan() {
+    setBusy('scan')
+    setError('')
+    setNotice('')
+    try {
+      await loadScanResults()
+      setNotice('扫描结果已更新')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '扫描失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runActiveSectorRanking() {
+    setBusy('active-sectors')
+    setError('')
+    setNotice('')
+    setActiveSectorResult(null)
+    try {
+      const result = await request<ActiveSectorResult>('/api/active-sector-top-stocks')
+      setActiveSectorResult(result)
+      setNotice(`已完成活跃板块排行，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '活跃板块排行失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function syncData() {
+    setBusy('sync')
+    setError('')
+    setNotice('')
+    try {
+      const results = await request<SyncResult[]>(
+        `/api/data/sync${selectedSymbol ? `?symbol=${encodeURIComponent(selectedSymbol)}` : ''}`,
+        { method: 'POST' },
+      )
+      setSyncResults(results)
+      setStocks((current) => current.map((stock) => {
+        const result = results.find((item) => item.symbol === stock.symbol)
+        return !stock.name && result?.name ? { ...stock, name: result.name } : stock
+      }))
+      const partialCount = results.filter((result) => result.status === 'partial' || result.status === 'error').length
+      setNotice(partialCount > 0 ? `同步完成，${partialCount} 只股票有补充数据警告` : `同步完成，共 ${results.length} 只股票`)
+      await loadScanResults()
+      setApiOnline(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '数据同步失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runBacktest() {
+    if (!selectedSymbol) {
+      setError('请先选择或添加一只股票')
+      return
+    }
+    setBusy('backtest')
+    setError('')
+    setNotice('')
+    try {
+      const params = new URLSearchParams({
+        symbol: selectedSymbol,
+        initial_capital: initialCapital,
+        cost_rate: costRate,
+      })
+      setBacktestResult(await request<BacktestResult>(`/api/backtest?${params}`))
+      setNotice('回测完成')
+    } catch (cause) {
+      setBacktestResult(null)
+      setError(cause instanceof Error ? cause.message : '回测失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function resetStockForm() {
+    setEditingSymbol(null)
+    setNewSymbol('')
+    setNewName('')
+    setNewGroup('watchlist')
+    setNewQuantity('0')
+    setNewCostPrice('')
+  }
+
+  function editStock(stock: Stock) {
+    setEditingSymbol(stock.symbol)
+    setNewSymbol(stock.symbol)
+    setNewName(stock.name ?? '')
+    setNewGroup(stock.group)
+    setNewQuantity(String(stock.quantity))
+    setNewCostPrice(stock.cost_price === null ? '' : String(stock.cost_price))
+    setError('')
+    setNotice('')
+  }
+
+  async function saveStock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const symbol = editingSymbol ?? newSymbol
+    const quantity = Number(newQuantity)
+    const costPrice = newCostPrice.trim() ? Number(newCostPrice) : null
+    if (!/^\d{6}$/.test(symbol)) {
+      setError('请输入6位股票代码')
+      return
+    }
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      setError('持仓数量必须是非负整数')
+      return
+    }
+    if (costPrice !== null && (!Number.isFinite(costPrice) || costPrice <= 0)) {
+      setError('成本价必须大于0')
+      return
+    }
+    const isEditing = editingSymbol !== null
+    setBusy('save-stock')
+    setError('')
+    setNotice('')
+    try {
+      const stock = await request<Stock>('/api/stocks', {
+        method: 'POST',
+        body: JSON.stringify({
+          symbol,
+          name: newName.trim() || null,
+          group: newGroup,
+          quantity,
+          cost_price: costPrice,
+        }),
+      })
+      setStocks((current) => [...current.filter((item) => item.symbol !== stock.symbol), stock].sort((a, b) => a.symbol.localeCompare(b.symbol)))
+      setSelectedSymbol(stock.symbol)
+      setScanResults((current) => current.map((item) => item.symbol === stock.symbol ? { ...item, name: stock.name } : item))
+      resetStockForm()
+      setNotice(isEditing ? `${stock.symbol} 信息已更新` : `${stock.symbol} 已加入股票列表；同步行情后即可扫描和回测`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : isEditing ? '保存股票修改失败' : '添加股票失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function deleteStock(stock: Stock) {
+    const confirmed = window.confirm(`确定删除 ${stock.symbol} ${stock.name ?? ''}？它将从当前列表移除，但本地历史行情会保留。`)
+    if (!confirmed) return
+
+    setBusy('delete-stock')
+    setError('')
+    setNotice('')
+    try {
+      await request<{ status: string; symbol: string }>(`/api/stocks/${encodeURIComponent(stock.symbol)}`, {
+        method: 'DELETE',
+      })
+      const remainingStocks = stocks.filter((item) => item.symbol !== stock.symbol)
+      setStocks(remainingStocks)
+      setScanResults((current) => current.filter((item) => item.symbol !== stock.symbol))
+      if (selectedSymbol === stock.symbol) {
+        setSelectedSymbol(remainingStocks[0]?.symbol ?? '')
+        setBacktestResult(null)
+      }
+      if (editingSymbol === stock.symbol) resetStockForm()
+      setNotice(`${stock.symbol} 已从列表删除；历史行情数据已保留`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '删除股票失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function refreshPage() {
+    setError('')
+    setNotice('')
+    try {
+      const [items] = await Promise.all([
+        request<Stock[]>('/api/stocks').then((result) => {
+          setStocks(result)
+          if (result.length > 0 && !result.some((stock) => stock.symbol === selectedSymbol)) {
+            setSelectedSymbol(result[0].symbol)
+          }
+          return result
+        }),
+        loadScanResults(),
+        request('/health').then(() => setApiOnline(true)),
+      ])
+      setNotice(`已刷新 ${items.length} 只自选股`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '刷新失败')
+      setApiOnline(false)
+    }
+  }
+
+  const navItems: { id: View; label: string; icon: string }[] = [
+    { id: 'overview', label: '总览', icon: 'grid' },
+    { id: 'scan', label: '策略扫描', icon: 'scan' },
+    { id: 'active-sectors', label: '活跃板块', icon: 'chart' },
+    { id: 'backtest', label: '历史回测', icon: 'chart' },
+    { id: 'stocks', label: '股票管理', icon: 'stocks' },
+  ]
+
+  const pageTitles: Record<View, { eyebrow: string; title: string; description: string }> = {
+    overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
+    scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
+    'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
+    backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
+    stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
+  }
+
+  const title = pageTitles[view]
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">Q</div>
+          <div>
+            <div className="brand-name">QuantPilot</div>
+            <div className="brand-caption">RESEARCH TERMINAL</div>
+          </div>
+        </div>
+
+        <div className="nav-caption">工作区</div>
+        <nav className="main-nav" aria-label="主导航">
+          {navItems.map((item) => (
+            <button key={item.id} aria-label={item.label} className={`nav-item ${view === item.id ? 'active' : ''}`} onClick={() => setView(item.id)}>
+              <Icon name={item.icon} />
+              <span>{item.label}</span>
+              {item.id === 'stocks' && <span className="nav-count">{stocks.length}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="system-card">
+            <div className="system-card-top">
+              <span className={`status-dot ${apiOnline ? 'online' : apiOnline === false ? 'offline' : ''}`} />
+              <span>后端 API</span>
+              <strong>{apiOnline === null ? '检查中' : apiOnline ? '已连接' : '未连接'}</strong>
+            </div>
+            <p>{apiOnline ? 'FastAPI 服务运行正常' : apiOnline === false ? '请启动后端服务' : '正在连接本地服务'}</p>
+          </div>
+          <div className="sidebar-footer">
+            <span className="footer-dot" />
+            <span>仅用于研究，不构成投资建议</span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="main-shell">
+        <header className="topbar">
+          <div className="breadcrumbs"><span>QUANTPILOT</span><span className="crumb-separator">/</span><strong>{title.eyebrow}</strong></div>
+          <div className="topbar-actions">
+            <label className="symbol-picker">
+              <span>当前标的</span>
+              <select value={selectedSymbol} onChange={(event) => setSelectedSymbol(event.target.value)} aria-label="选择当前股票">
+                {stocks.length === 0 && <option value="">暂无股票</option>}
+                {stocks.map((stock) => <option key={stock.symbol} value={stock.symbol}>{stock.symbol} {stock.name ?? ''}</option>)}
+              </select>
+            </label>
+            <button className="icon-button" onClick={() => void refreshPage()} title="刷新数据" aria-label="刷新数据"><Icon name="refresh" /></button>
+            <button className="button button-primary button-small" onClick={() => void syncData()} disabled={busy !== null || stocks.length === 0}>
+              <Icon name="sync" />{busy === 'sync' ? '同步中…' : '同步行情'}
+            </button>
+          </div>
+        </header>
+
+        <main className="content">
+          <section className="page-heading">
+            <div>
+              <div className="eyebrow">{title.eyebrow}</div>
+              <h1>{title.title}</h1>
+              <p>{title.description}</p>
+            </div>
+            <div className="heading-date">
+              <span className="live-dot" />
+              <span>本地研究环境</span>
+              <span className="heading-divider" />
+              <span>{pageDate}</span>
+            </div>
+          </section>
+
+          {error && <div className="notice notice-error" role="alert"><strong>操作未完成</strong><span>{error}</span><button onClick={() => setError('')} aria-label="关闭错误">×</button></div>}
+          {notice && <div className="notice notice-success" role="status"><strong>已完成</strong><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示">×</button></div>}
+
+          {view === 'overview' && (
+            <>
+              <section className="hero-panel">
+                <div className="hero-copy">
+                  <div className="hero-kicker"><span className="sparkle">✦</span> RULE-BASED MARKET RESEARCH</div>
+                  <h2>把策略结果，<br /><span>看得更清楚。</span></h2>
+                  <p>从因子评分到交易回测，在一个工作台里检查每条信号的依据与表现。</p>
+                  <div className="hero-actions">
+                    <button className="button button-light" onClick={() => setView('scan')}><Icon name="scan" />查看策略扫描<Icon name="arrow" /></button>
+                    <button className="button button-ghost" onClick={() => setView('backtest')}>运行历史回测</button>
+                  </div>
+                </div>
+                <div className="hero-visual" aria-hidden="true">
+                  <div className="orbit orbit-one" /><div className="orbit orbit-two" />
+                  <div className="hero-orb"><span>QP</span><i /></div>
+                  <div className="floating-chip chip-one"><span className="chip-line green" />近5日涨跌 <b>{recentReturn === undefined || recentReturn === null ? '待扫描' : `${recentReturn > 0 ? '+' : ''}${formatNumber(recentReturn)}%`}</b></div>
+                  <div className="floating-chip chip-two"><span className="chip-line violet" />评分覆盖 <b>{selectedScan?.available_factors_weight_pct === undefined ? '待扫描' : `${formatNumber(selectedScan.available_factors_weight_pct, 0)}%`}</b></div>
+                  <div className="sparkline"><span /><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
+                </div>
+                <div className="hero-index">01 <span>/ 04</span></div>
+              </section>
+
+              <section className="stats-grid">
+                <StatCard label="自选标的" value={String(stocks.length).padStart(2, '0')} detail="已纳入研究列表" icon="stocks" tone="blue" />
+                <StatCard label="有效扫描" value={String(successfulScans.length).padStart(2, '0')} detail="满足最低历史数据要求" icon="scan" tone="green" />
+                <StatCard label="当前最高评分" value={topScan ? formatNumber(topScan.total_score) : '—'} detail={topScan ? `${topScan.symbol} · ${topScan.name ?? '未命名'}` : '运行扫描后显示'} icon="chart" tone="violet" />
+                <StatCard label="接口状态" value={apiOnline ? '在线' : apiOnline === false ? '离线' : '…'} detail={apiOnline ? '后端连接正常' : '检查 FastAPI 服务'} icon="sync" tone={apiOnline ? 'green' : 'amber'} />
+              </section>
+
+              <section className="content-grid">
+                <ScanTable results={scanResults.slice(0, 5)} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} />
+                <FactorPanel result={selectedScan} stock={selectedStock} />
+              </section>
+              <SyncSummary results={syncResults} />
+            </>
+          )}
+
+          {view === 'scan' && (
+            <>
+              <section className="toolbar-panel">
+                <div className="toolbar-intro"><span className="toolbar-icon"><Icon name="scan" /></span><div><strong>规则评分扫描</strong><p>组合趋势、量价、筹码与资金流等因子。</p></div></div>
+                <button className="button button-primary" onClick={() => void runScan()} disabled={busy !== null}><Icon name="refresh" />{busy === 'scan' ? '扫描中…' : '刷新扫描'}</button>
+              </section>
+              <section className="content-grid scan-layout">
+                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => undefined} expanded />
+                <FactorPanel result={selectedScan} stock={selectedStock} />
+              </section>
+              <SyncSummary results={syncResults} />
+            </>
+          )}
+
+          {view === 'active-sectors' && (
+            <ActiveSectorRanking
+              result={activeSectorResult}
+              busy={busy === 'active-sectors'}
+              onRun={() => void runActiveSectorRanking()}
+            />
+          )}
+
+          {view === 'backtest' && (
+            <BacktestView
+              result={backtestResult}
+              symbol={selectedSymbol}
+              capital={initialCapital}
+              costRate={costRate}
+              busy={busy === 'backtest'}
+              onCapitalChange={setInitialCapital}
+              onCostRateChange={setCostRate}
+              onRun={() => void runBacktest()}
+            />
+          )}
+
+          {view === 'stocks' && (
+            <section className="content-grid stock-layout">
+              <div className="panel stock-panel">
+                <PanelHeading title="自选标的" subtitle={`${stocks.length} 只股票 · 可用于扫描与回测`} />
+                <div className="table-scroll">
+                  <table className="data-table stock-table">
+                    <thead><tr>
+                      <th>代码 / 名称</th>
+                      <th aria-sort={stockScoreSort === 'asc' ? 'ascending' : stockScoreSort === 'desc' ? 'descending' : 'none'}>
+                        <button
+                          className="score-sort-button"
+                          type="button"
+                          onClick={() => setStockScoreSort((current) => current === 'desc' ? 'asc' : 'desc')}
+                        >
+                          评分
+                          <span aria-hidden="true">{stockScoreSort === 'asc' ? '↑' : stockScoreSort === 'desc' ? '↓' : '↕'}</span>
+                        </button>
+                      </th>
+                      <th>分组</th><th>持仓数量</th><th>成本价</th><th>操作</th>
+                    </tr></thead>
+                    <tbody>
+                      {sortedStocks.map((stock) => {
+                        const stockScan = scanResults.find((result) => result.symbol === stock.symbol)
+                        return (
+                          <tr key={stock.symbol} className={stock.symbol === selectedSymbol ? 'row-selected' : ''}>
+                            <td><button className="stock-link" onClick={() => setSelectedSymbol(stock.symbol)}><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></button></td>
+                            <td>{stockScan?.status === 'ok' && typeof stockScan.total_score === 'number' ? <ScoreBadge score={stockScan.total_score} /> : <span className="stock-score-empty">—</span>}</td>
+                            <td><span className="group-pill">{stock.group === 'holding' ? '持仓' : '自选'}</span></td>
+                            <td>{formatNumber(stock.quantity, 0)}</td>
+                            <td>{formatMoney(stock.cost_price)}</td>
+                            <td>
+                              <div className="stock-actions">
+                                <button className="text-button" onClick={() => editStock(stock)} disabled={busy !== null}>编辑</button>
+                                <button className="text-button text-button-danger" onClick={() => void deleteStock(stock)} disabled={busy !== null}>删除</button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                      {stocks.length === 0 && <tr><td colSpan={6}><EmptyState title="还没有股票" detail="添加标的后即可同步行情、扫描和回测。" /></td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="panel add-stock-panel">
+                <PanelHeading
+                  title={editingSymbol ? '编辑股票' : '添加股票'}
+                  subtitle={editingSymbol ? '修改名称、分组和持仓信息' : '输入6位A股代码加入研究列表'}
+                  action={editingSymbol && <button className="button button-ghost button-small" type="button" onClick={resetStockForm}>取消编辑</button>}
+                />
+                <form className="stock-form" onSubmit={(event) => void saveStock(event)}>
+                  <label>股票代码<input value={newSymbol} onChange={(event) => setNewSymbol(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" placeholder="例如 300043" readOnly={editingSymbol !== null} /></label>
+                  <label>股票名称 <span className="optional">选填</span><input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder={editingSymbol ? '留空保持当前名称' : '例如 星辉娱乐'} /></label>
+                  <label>分组<select value={newGroup} onChange={(event) => setNewGroup(event.target.value)}><option value="watchlist">自选股</option><option value="holding">持仓股</option></select></label>
+                  <label>持仓数量<input type="number" min="0" step="1" value={newQuantity} onChange={(event) => setNewQuantity(event.target.value)} /></label>
+                  <label>成本价 <span className="optional">选填</span><input type="number" min="0.0001" step="0.01" value={newCostPrice} onChange={(event) => setNewCostPrice(event.target.value)} placeholder="例如 20.40" /></label>
+                  <button className="button button-primary button-full" type="submit" disabled={busy !== null}>
+                    <Icon name={editingSymbol ? 'refresh' : 'plus'} />
+                    {busy === 'save-stock' ? '保存中…' : editingSymbol ? '保存修改' : '加入研究列表'}
+                  </button>
+                  <p className="form-hint">{editingSymbol ? '股票代码不可修改；名称留空时保持当前值。删除只会从当前列表移除股票，历史行情保留。' : '添加后还需同步日线数据，扫描和回测才有可用结果。'}</p>
+                </form>
+              </div>
+            </section>
+          )}
+
+          <footer className="page-footer"><span>QuantPilot AI · 研究与决策辅助工具，不构成投资建议</span><span>数据来自第三方接口，使用前请核验</span></footer>
+        </main>
+      </div>
+    </div>
+  )
+}
+
+function ActiveSectorRanking({ result, busy, onRun }: {
+  result: ActiveSectorResult | null
+  busy: boolean
+  onRun: () => void
+}) {
+  return (
+    <>
+      <section className="toolbar-panel">
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><strong>活跃板块评分排行</strong><p>行业与概念板块按当日换手率排序，取前5个板块。</p></div></div>
+        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '计算中…' : '刷新板块排行'}</button>
+      </section>
+
+      {result ? (
+        <>
+          <section className="stats-grid">
+            <StatCard label="活跃板块" value={String(result.sectors.length).padStart(2, '0')} detail="行业与概念板块合并排名" icon="chart" tone="violet" />
+            <StatCard label="成分股样本" value={String(result.candidate_count)} detail="去重后的活跃板块成分" icon="stocks" tone="blue" />
+            <StatCard label={`评分大于${result.minimum_score_exclusive}`} value={String(result.qualified_count)} detail={`最高返回${result.limit}只`} icon="scan" tone="green" />
+            <StatCard label="行情不足" value={String(result.uncached_count + result.insufficient_history_count)} detail={`未缓存 ${result.uncached_count} · 历史不足 ${result.insufficient_history_count}`} icon="sync" tone="amber" />
+          </section>
+
+          <section className="panel active-sector-panel">
+            <PanelHeading title="当前活跃板块" subtitle="以板块换手率从高到低排序；涨跌幅用于并列排序" />
+            <div className="active-sector-list">
+              {result.sectors.map((sector) => (
+                <article className="active-sector-card" key={`${sector.type}-${sector.name}`}>
+                  <div><span className="group-pill">{sector.type === 'industry' ? '行业' : '概念'}</span><strong>{sector.name}</strong></div>
+                  <span>换手 {formatNumber(sector.turnover_rate)}%</span>
+                  <span className={sector.pct_change !== null && sector.pct_change >= 0 ? 'text-positive' : 'text-negative'}>涨跌 {formatNumber(sector.pct_change)}%</span>
+                  <small>成分 {sector.constituent_count} · 本地缓存 {sector.cached_count} · 有效评分 {sector.scored_count}</small>
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <section className="panel active-sector-panel">
+            <PanelHeading title={`评分大于70的前${result.limit}名`} subtitle="复用策略扫描评分模型，严格筛选总分 > 70 后降序排列" />
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>排名</th><th>股票</th><th>所属活跃板块</th><th>评分</th><th>信号</th><th>覆盖率</th><th>形态提示</th><th>日期</th></tr></thead>
+                <tbody>
+                  {result.stocks.map((stock, index) => (
+                    <tr key={stock.symbol}>
+                      <td className="date-cell">{index + 1}</td>
+                      <td><div className="stock-link"><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></div></td>
+                      <td><div className="pattern-list">{stock.sectors.map((sector) => <span className="pattern-pill" key={`${sector.type}-${sector.name}`}>{sector.name}</span>)}</div></td>
+                      <td><ScoreBadge score={stock.total_score} /></td>
+                      <td><span className={`signal-pill ${stock.signal}`}>{signalLabel(stock.signal)}</span></td>
+                      <td><span className={`coverage ${stock.available_factors_weight_pct === 100 ? 'full' : ''}`}>{formatNumber(stock.available_factors_weight_pct, 0)}%</span></td>
+                      <td><div className="pattern-list">{stock.patterns.length > 0 ? stock.patterns.slice(0, 2).map((pattern) => <span className="pattern-pill" key={pattern}>{pattern}</span>) : <span className="muted">—</span>}</div></td>
+                      <td className="date-cell">{stock.trade_date}</td>
+                    </tr>
+                  ))}
+                  {result.stocks.length === 0 && <tr><td colSpan={8}><EmptyState title="暂无评分大于70的股票" detail="请先检查活跃板块成分股是否已同步足够的历史日线；符合分数阈值的股票不足时不会补入低分股票。" /></td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footnote">{result.data_scope}</div>
+          </section>
+        </>
+      ) : (
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>查找活跃板块中评分大于70的前十只股票</h3><p>刷新后获取当前行业与概念板块活跃度，并在本地已缓存的成分股中复用策略评分。只返回评分严格大于70的股票；未缓存股票不会自动批量下载行情。</p></div>
+      )}
+    </>
+  )
+}
+
+function StatCard({ label, value, detail, icon, tone }: { label: string; value: string; detail: string; icon: string; tone: string }) {
+  return (
+    <article className="stat-card">
+      <div className={`stat-icon ${tone}`}><Icon name={icon} /></div>
+      <div className="stat-label">{label}</div>
+      <div className="stat-value">{value}</div>
+      <div className="stat-detail">{detail}</div>
+    </article>
+  )
+}
+
+function PanelHeading({ title, subtitle, action }: { title: string; subtitle: string; action?: ReactNode }) {
+  return <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div>{action}</div>
+}
+
+function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = false }: {
+  results: ScanResult[]
+  selectedSymbol: string
+  onSelect: (symbol: string) => void
+  onViewAll: () => void
+  expanded?: boolean
+}) {
+  return (
+    <section className="panel scan-panel">
+      <PanelHeading
+        title="扫描结果"
+        subtitle="按当前策略评分排序"
+        action={!expanded && <button className="text-button" onClick={onViewAll}>全部结果 <Icon name="arrow" /></button>}
+      />
+      <div className="table-scroll">
+        <table className="data-table">
+          <thead><tr><th>股票</th><th>评分</th><th>信号</th><th>形态提示</th><th>覆盖率</th><th>日期</th></tr></thead>
+          <tbody>
+            {results.map((result) => (
+              <tr key={result.symbol} className={result.symbol === selectedSymbol ? 'row-selected' : ''} onClick={() => onSelect(result.symbol)}>
+                <td><button className="stock-link" onClick={(event) => { event.stopPropagation(); onSelect(result.symbol) }}><strong>{result.symbol}</strong><span>{result.name ?? '—'}</span></button></td>
+                <td>{result.status === 'ok' ? <ScoreBadge score={result.total_score ?? 0} /> : <span className="muted">—</span>}</td>
+                <td>{result.status === 'ok' ? <span className={`signal-pill ${result.signal ?? ''}`}>{signalLabel(result.signal)}</span> : <span className="status-text">{result.status === 'insufficient_data' ? '数据不足' : result.status}</span>}</td>
+                <td><div className="pattern-list">{(result.patterns ?? []).length > 0 ? result.patterns?.slice(0, 2).map((pattern) => <span className="pattern-pill" key={pattern}>{pattern}</span>) : <span className="muted">—</span>}</div></td>
+                <td>{result.status === 'ok' ? <span className={`coverage ${result.available_factors_weight_pct === 100 ? 'full' : ''}`}>{formatNumber(result.available_factors_weight_pct, 0)}%</span> : <span className="muted">—</span>}</td>
+                <td className="date-cell">{result.trade_date ?? `${result.rows ?? 0}/${result.required_rows ?? 0}日`}</td>
+              </tr>
+            ))}
+            {results.length === 0 && <tr><td colSpan={6}><EmptyState title="暂无扫描结果" detail="添加股票并同步行情后，点击刷新扫描。" /></td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {expanded && results.length > 0 && <div className="table-footnote">点击一行查看因子详情 · 扫描未自动触发，请使用右上方刷新按钮</div>}
+    </section>
+  )
+}
+
+function ScoreBadge({ score }: { score: number }) {
+  return <span className={`score-badge ${score >= 65 ? 'score-high' : score >= 50 ? 'score-mid' : 'score-low'}`}><strong>{formatNumber(score, 1)}</strong><small>/ 100</small></span>
+}
+
+function FactorPanel({ result, stock }: { result: ScanResult | undefined; stock: Stock | undefined }) {
+  const factorScores = result?.factor_scores ?? {}
+  const metrics = result?.metrics ?? {}
+  const factorOrder = ['trend', 'volume_price', 'turnover', 'momentum', 'risk', 'chip_concentration', 'main_fund_flow']
+  return (
+    <section className="panel factor-panel">
+      <PanelHeading title="标的分析" subtitle={result?.status === 'ok' ? `${result.symbol} · ${result.trade_date ?? ''}` : '选择扫描结果查看详细指标'} />
+      {result?.status === 'ok' ? (
+        <>
+          <div className="factor-stock-head"><div className="ticker-avatar">{result.symbol.slice(-2)}</div><div><strong>{result.name ?? stock?.name ?? result.symbol}</strong><span>{result.symbol} <i /> 收盘 {formatNumber(result.close, 2)}</span></div><ScoreBadge score={result.total_score ?? 0} /></div>
+          <div className="factor-coverage"><span>评分权重覆盖</span><strong>{formatNumber(result.available_factors_weight_pct, 0)}%</strong><div className="coverage-track"><i style={{ width: `${Math.min(result.available_factors_weight_pct ?? 0, 100)}%` }} /></div></div>
+          <div className="factor-bars">
+            {factorOrder.map((factor) => {
+              const score = factorScores[factor]
+              if (score === undefined || score === null) return null
+              const max = factor === 'trend' ? 25 : factor === 'volume_price' ? 20 : factor === 'turnover' || factor === 'risk' || factor === 'chip_concentration' || factor === 'main_fund_flow' ? 10 : 15
+              return <div className="factor-row" key={factor}><span>{factorLabels[factor]}</span><div className="factor-track"><i className={`factor-fill ${factor}`} style={{ width: `${Math.max(0, Math.min(score / max * 100, 100))}%` }} /></div><strong>{formatNumber(score, 1)}</strong></div>
+            })}
+          </div>
+          <div className="metric-grid">
+            <Metric label="5日筹码集中度变化" value={metrics.chip_concentration_70_change_5d_pct_points === null || metrics.chip_concentration_70_change_5d_pct_points === undefined ? '暂无数据' : `${formatNumber(metrics.chip_concentration_70_change_5d_pct_points, 2)} pp`} />
+            <Metric label="近5日主力净额" value={metrics.main_net_inflow_5d === null || metrics.main_net_inflow_5d === undefined ? '暂无数据' : formatMoney(metrics.main_net_inflow_5d)} />
+            <Metric label="净额 / 成交额" value={metrics.main_net_inflow_ratio_5d_pct === null || metrics.main_net_inflow_ratio_5d_pct === undefined ? '暂无数据' : `${formatNumber(metrics.main_net_inflow_ratio_5d_pct, 2)}%`} />
+            <Metric label="5日涨跌" value={metrics.return_5d === undefined ? '—' : `${formatNumber(metrics.return_5d, 2)}%`} />
+          </div>
+          <div className="explanation-block"><div className="mini-heading">评分说明</div>{(result.explanation ?? []).slice(0, 5).map((line) => <p key={line}><span>•</span>{line}</p>)}</div>
+        </>
+      ) : (
+        <EmptyState title={result ? '历史数据不足' : '选择一个标的'} detail={result ? `当前 ${result.rows ?? 0} 个交易日，至少需要 ${result.required_rows ?? 60} 日。` : '点击左侧扫描列表中的股票查看评分明细。'} />
+      )}
+    </section>
+  )
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return <div className="metric-item"><span>{label}</span><strong>{value}</strong></div>
+}
+
+function SyncSummary({ results }: { results: SyncResult[] }) {
+  if (results.length === 0) return null
+  return (
+    <section className="panel sync-panel">
+      <PanelHeading title="最近同步" subtitle="行情与补充因子数据的获取状态" />
+      <div className="sync-list">
+        {results.map((result) => (
+          <div className="sync-row" key={result.symbol}>
+            <span className={`sync-status ${result.status}`}>{result.status === 'ok' ? '成功' : result.status === 'partial' ? '部分成功' : result.status === 'error' ? '失败' : result.status}</span>
+            <strong>{result.symbol}</strong><span>{result.rows ?? 0} 根日线</span><span>{result.supplemental_rows ?? 0} 条补充数据</span>
+            {result.warnings?.length ? <span className="sync-warning">{result.warnings.join('；')}</span> : result.message ? <span className="sync-warning">{result.message}</span> : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function BacktestView({ result, symbol, capital, costRate, busy, onCapitalChange, onCostRateChange, onRun }: {
+  result: BacktestResult | null
+  symbol: string
+  capital: string
+  costRate: string
+  busy: boolean
+  onCapitalChange: (value: string) => void
+  onCostRateChange: (value: string) => void
+  onRun: () => void
+}) {
+  return (
+    <>
+      <section className="panel backtest-controls">
+        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>回测参数</h3><p>按评分阈值执行，信号于下一交易日开盘成交。</p></div></div>
+        <div className="control-fields">
+          <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
+          <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
+          <button className="button button-primary" onClick={onRun} disabled={busy || !symbol}><Icon name="chart" />{busy ? '回测计算中…' : '运行回测'}</button>
+        </div>
+        <div className="strategy-note"><span>买入</span>总分 ≥ 65 <i /> <span>卖出</span>总分 &lt; 50 <i /> <span>成交</span>次日开盘</div>
+      </section>
+
+      {result ? (
+        <>
+          <section className="backtest-summary">
+            <BacktestStat label="总收益" value={`${result.total_return_pct >= 0 ? '+' : ''}${formatNumber(result.total_return_pct)}%`} detail={`${formatMoney(result.initial_capital)} → ${formatMoney(result.ending_equity)}`} tone={result.total_return_pct >= 0 ? 'positive' : 'negative'} />
+            <BacktestStat label="年化收益" value={`${result.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(result.annualized_return_pct)}%`} detail="按252个交易日年化" tone={result.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
+            <BacktestStat label="最大回撤" value={`${formatNumber(result.max_drawdown_pct)}%`} detail="按每日收盘权益计算" tone="negative" />
+            <BacktestStat label="胜率" value={result.win_rate_pct === null ? '—' : `${formatNumber(result.win_rate_pct)}%`} detail={`${result.winning_trades} 盈 / ${result.losing_trades} 亏`} tone="neutral" />
+            <BacktestStat label="盈亏比" value={result.profit_loss_ratio === null ? '—' : `${formatNumber(result.profit_loss_ratio)} : 1`} detail={`${result.trade_count} 笔已完成交易`} tone="neutral" />
+          </section>
+          <section className="content-grid backtest-grid">
+            <div className="panel trade-panel">
+              <PanelHeading title="逐笔交易" subtitle={`${result.symbol} · ${result.start_date} 至 ${result.end_date}`} />
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead><tr><th>开仓日</th><th>平仓日</th><th>买入价</th><th>卖出价</th><th>收益</th><th>回报率</th><th>离场原因</th></tr></thead>
+                  <tbody>
+                    {result.trades.map((trade, index) => (
+                      <tr key={`${trade.entry_date}-${trade.exit_date}-${index}`}>
+                        <td className="date-cell">{trade.entry_date}</td><td className="date-cell">{trade.exit_date}</td>
+                        <td>{formatNumber(trade.entry_price, 3)}</td><td>{formatNumber(trade.exit_price, 3)}</td>
+                        <td className={trade.pnl >= 0 ? 'text-positive' : 'text-negative'}>{formatMoney(trade.pnl)}</td>
+                        <td className={trade.return_pct >= 0 ? 'text-positive' : 'text-negative'}>{trade.return_pct >= 0 ? '+' : ''}{formatNumber(trade.return_pct)}%</td>
+                        <td><span className="reason-pill">{trade.exit_reason === 'end_of_period' ? '期末清算' : '评分离场'}</span></td>
+                      </tr>
+                    ))}
+                    {result.trades.length === 0 && <tr><td colSpan={7}><EmptyState title="回测期内没有完成交易" detail="当前分数未触发入场条件，或历史数据不足以形成信号。" /></td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <aside className="panel backtest-method">
+              <PanelHeading title="策略规则" subtitle="本次回测使用的执行假设" />
+              <div className="rule-list"><div><span className="rule-index">01</span><p><strong>入场条件</strong><small>{result.entry_rule}</small></p></div><div><span className="rule-index">02</span><p><strong>离场条件</strong><small>{result.exit_rule}</small></p></div><div><span className="rule-index">03</span><p><strong>成交方式</strong><small>信号次日开盘 · 单标的全仓</small></p></div><div><span className="rule-index">04</span><p><strong>交易成本</strong><small>买卖每边 {formatNumber(result.cost_per_side_pct, 3)}%</small></p></div></div>
+              <div className="disclaimer"><strong>结果说明</strong><p>历史回测不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。</p></div>
+            </aside>
+          </section>
+        </>
+      ) : (
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>运行一次历史回测</h3><p>选择标的并确认参数后，系统会展示收益、回撤、胜率、盈亏比和逐笔记录。</p><div className="empty-backtest-tags"><span>次日开盘成交</span><span>双边成本计入</span><span>策略规则透明</span></div></div>
+      )}
+    </>
+  )
+}
+
+function BacktestStat({ label, value, detail, tone }: { label: string; value: string; detail: string; tone: string }) {
+  return <article className="backtest-stat"><span>{label}</span><strong className={tone}>{value}</strong><small>{detail}</small></article>
+}
+
+function EmptyState({ title, detail }: { title: string; detail: string }) {
+  return <div className="empty-state"><div className="empty-mark">—</div><strong>{title}</strong><p>{detail}</p></div>
+}
+
+export default App

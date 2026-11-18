@@ -1,0 +1,107 @@
+from pathlib import Path
+from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+from app.config import settings
+from app.db import init_db, get_db
+from app.models import Stock
+from app.schemas import StockCreate, StockOut, BacktestOut
+from app.repository import upsert_stock, get_stocks
+from app.services import (
+    active_sector_top_stocks as get_active_sector_top_stocks,
+    scan_universe,
+    sync_symbol,
+    backtest_symbol,
+)
+
+
+app = FastAPI(title=settings.app_name, version="1.0.0", description="Personal A-share quantitative research API")
+
+
+@app.on_event("startup")
+def startup():
+    init_db()
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "app": settings.app_name}
+
+
+@app.get("/api/stocks", response_model=list[StockOut])
+def list_stocks(db: Session = Depends(get_db)):
+    return get_stocks(db)
+
+
+@app.post("/api/stocks", response_model=StockOut)
+def create_or_update_stock(payload: StockCreate, db: Session = Depends(get_db)):
+    try:
+        return upsert_stock(
+            db, payload.symbol, payload.name, payload.group,
+            payload.quantity, payload.cost_price,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/stocks/{symbol}")
+def disable_stock(symbol: str, db: Session = Depends(get_db)):
+    stock = db.get(Stock, symbol)
+    if stock is None:
+        raise HTTPException(status_code=404, detail="Stock not found")
+    stock.enabled = False
+    db.commit()
+    return {"status": "disabled", "symbol": symbol}
+
+
+@app.post("/api/data/sync")
+def sync_data(symbol: str | None = None, db: Session = Depends(get_db)):
+    stocks = get_stocks(db, symbol)
+    if not stocks:
+        raise HTTPException(status_code=404, detail="No enabled stocks found")
+    results = []
+    for stock in stocks:
+        try:
+            results.append(sync_symbol(db, stock.symbol))
+        except Exception as exc:
+            results.append({"symbol": stock.symbol, "status": "error", "message": str(exc)})
+    return results
+
+
+@app.get("/api/scan")
+def scan(symbol: str | None = None, db: Session = Depends(get_db)):
+    return scan_universe(db, symbol)
+
+
+@app.get("/api/active-sector-top-stocks")
+def active_sector_top_stocks(
+    limit: int = Query(10, ge=1, le=50),
+    sector_limit: int = Query(5, ge=1, le=10),
+    db: Session = Depends(get_db),
+):
+    try:
+        return get_active_sector_top_stocks(db, limit, sector_limit)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Active-sector ranking failed: {exc}",
+        ) from exc
+
+
+@app.get("/api/backtest", response_model=BacktestOut)
+def backtest(
+    symbol: str = Query(..., pattern=r"^\d{6}$"),
+    initial_capital: float = Query(100_000, gt=0),
+    cost_rate: float = Query(0.001, ge=0, le=0.1),
+    db: Session = Depends(get_db),
+):
+    try:
+        return backtest_symbol(db, symbol, initial_capital, cost_rate)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")

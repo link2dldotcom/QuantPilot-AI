@@ -1,0 +1,241 @@
+from datetime import date, datetime
+import pandas as pd
+import akshare as ak
+from app.config import settings
+
+
+COLUMN_MAP = {
+    "日期": "trade_date",
+    "开盘": "open",
+    "收盘": "close",
+    "最高": "high",
+    "最低": "low",
+    "成交量": "volume",
+    "成交额": "amount",
+    "换手率": "turnover_rate",
+    "涨跌幅": "pct_change",
+}
+
+
+def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
+    """Fetch daily A-share bars from AkShare Eastmoney endpoint.
+
+    AkShare dates use YYYYMMDD. Returned volume is generally shares for this endpoint.
+    Verify units and schema after provider updates before using for production.
+    """
+    start = start_date or settings.data_start_date
+    end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
+    raw = ak.stock_zh_a_hist_em(
+        symbol=symbol,
+        period="daily",
+        start_date=start,
+        end_date=end,
+        adjust=settings.akshare_adjust,
+    )
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+
+    missing = [col for col in ("日期", "开盘", "收盘", "最高", "最低", "成交量") if col not in raw.columns]
+    if missing:
+        raise ValueError(f"AkShare response missing columns: {missing}; received={list(raw.columns)}")
+
+    df = raw.rename(columns=COLUMN_MAP).copy()
+    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    numeric_cols = ["open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]
+    for col in numeric_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    if "amount" not in df.columns:
+        df["amount"] = None
+    if "turnover_rate" not in df.columns:
+        df["turnover_rate"] = None
+    if "pct_change" not in df.columns:
+        df["pct_change"] = df["close"].pct_change() * 100
+
+    df = df.dropna(subset=["trade_date", "open", "high", "low", "close", "volume"])
+    df = df.sort_values("trade_date").drop_duplicates("trade_date", keep="last")
+    return df[["trade_date", "open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]]
+
+
+def fetch_stock_name(symbol: str) -> str | None:
+    """Fetch the displayed company name for an A-share symbol."""
+    frame = ak.stock_individual_info_em(symbol=symbol)
+    if frame is None or frame.empty:
+        return None
+
+    required = {"item", "value"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"Stock info response missing columns: {sorted(missing)}")
+
+    names = frame.loc[frame["item"] == "股票简称", "value"]
+    if names.empty or pd.isna(names.iloc[0]):
+        return None
+    name = str(names.iloc[0]).strip()
+    return name or None
+
+
+def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
+    """Fetch recent chip concentration and main-fund flow data from AkShare."""
+    data = pd.DataFrame(columns=["trade_date"])
+    errors = []
+
+    try:
+        chip = ak.stock_cyq_em(symbol=symbol, adjust=settings.akshare_adjust)
+        if chip is None or chip.empty:
+            errors.append("筹码集中度接口未返回数据")
+        else:
+            required = {"日期", "70集中度"}
+            missing = required.difference(chip.columns)
+            if missing:
+                errors.append(f"筹码集中度响应缺少字段: {sorted(missing)}")
+            else:
+                chip_data = chip[["日期", "70集中度"]].rename(
+                    columns={"日期": "trade_date", "70集中度": "chip_concentration_70"}
+                )
+                chip_data["trade_date"] = pd.to_datetime(
+                    chip_data["trade_date"], errors="coerce"
+                ).dt.date
+                chip_data["chip_concentration_70"] = pd.to_numeric(
+                    chip_data["chip_concentration_70"], errors="coerce"
+                )
+                data = chip_data.dropna(subset=["trade_date"])
+                if data["chip_concentration_70"].notna().sum() < 6:
+                    errors.append("筹码集中度有效历史不足6个交易日")
+    except Exception as exc:
+        errors.append(f"筹码集中度接口失败: {exc}")
+
+    market = "sh" if symbol.startswith("6") else "bj" if symbol.startswith(("4", "8", "9")) else "sz"
+    try:
+        flow = ak.stock_fund_flow_individual_hist_em(symbol=symbol, market=market)
+        if flow is None or flow.empty:
+            errors.append("个股资金流接口未返回数据")
+        else:
+            required = {"日期", "主力净流入-净额"}
+            missing = required.difference(flow.columns)
+            if missing:
+                errors.append(f"个股资金流响应缺少字段: {sorted(missing)}")
+            else:
+                flow_data = flow[["日期", "主力净流入-净额"]].rename(
+                    columns={
+                        "日期": "trade_date",
+                        "主力净流入-净额": "main_net_inflow",
+                    }
+                )
+                flow_data["trade_date"] = pd.to_datetime(
+                    flow_data["trade_date"], errors="coerce"
+                ).dt.date
+                flow_data["main_net_inflow"] = pd.to_numeric(
+                    flow_data["main_net_inflow"], errors="coerce"
+                )
+                flow_data = flow_data.dropna(subset=["trade_date"])
+                if flow_data["main_net_inflow"].notna().sum() < 5:
+                    errors.append("主力资金有效历史不足5个交易日")
+                data = data.merge(flow_data, on="trade_date", how="outer")
+    except Exception as exc:
+        errors.append(f"个股资金流接口失败: {exc}")
+
+    if not data.empty:
+        data = (
+            data.sort_values("trade_date")
+            .drop_duplicates("trade_date", keep="last")
+            .reset_index(drop=True)
+        )
+    return data, errors
+
+
+def fetch_active_sectors(limit: int = 5) -> list[dict]:
+    """Return the most active industry and concept boards by turnover rate."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+
+    concept_loader = getattr(
+        ak.stock_board_concept_name_em,
+        "__globals__",
+        {},
+    ).get("__stock_board_concept_name_em")
+    clear_cache = getattr(concept_loader, "cache_clear", None)
+    if callable(clear_cache):
+        # AkShare caches this quote table for the process lifetime.
+        clear_cache()
+
+    board_sources = [
+        ("industry", ak.stock_board_industry_name_em),
+        ("concept", ak.stock_board_concept_name_em),
+    ]
+    boards = []
+    for sector_type, fetcher in board_sources:
+        frame = fetcher()
+        if frame is None or frame.empty:
+            continue
+        required = {"板块名称", "板块代码", "涨跌幅", "换手率"}
+        missing = required.difference(frame.columns)
+        if missing:
+            raise ValueError(
+                f"{sector_type} board response missing columns: {sorted(missing)}"
+            )
+
+        data = frame[list(required)].copy()
+        data["换手率"] = pd.to_numeric(data["换手率"], errors="coerce")
+        data["涨跌幅"] = pd.to_numeric(data["涨跌幅"], errors="coerce")
+        data = data.dropna(subset=["板块名称", "板块代码", "换手率"])
+        for item in data.to_dict("records"):
+            boards.append(
+                {
+                    "type": sector_type,
+                    "name": str(item["板块名称"]),
+                    "code": str(item["板块代码"]),
+                    "pct_change": (
+                        None if pd.isna(item["涨跌幅"]) else float(item["涨跌幅"])
+                    ),
+                    "turnover_rate": float(item["换手率"]),
+                }
+            )
+
+    if not boards:
+        raise ValueError("No industry or concept board data with turnover rates")
+
+    boards.sort(
+        key=lambda board: (
+            board["turnover_rate"],
+            board["pct_change"] if board["pct_change"] is not None else float("-inf"),
+        ),
+        reverse=True,
+    )
+    return boards[:limit]
+
+
+def fetch_sector_constituents(sector_type: str, board_code: str) -> list[dict]:
+    """Fetch normalized stock codes and names for one AkShare board."""
+    if sector_type == "industry":
+        frame = ak.stock_board_industry_cons_em(symbol=board_code)
+    elif sector_type == "concept":
+        frame = ak.stock_board_concept_cons_em(symbol=board_code)
+    else:
+        raise ValueError(f"Unsupported sector type: {sector_type}")
+
+    if frame is None or frame.empty:
+        return []
+    required = {"代码", "名称"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(
+            f"{sector_type} constituent response missing columns: {sorted(missing)}"
+        )
+
+    constituents = []
+    for item in frame[["代码", "名称"]].dropna(subset=["代码"]).to_dict("records"):
+        symbol = str(item["代码"]).strip()
+        if symbol.endswith(".0"):
+            symbol = symbol[:-2]
+        if not symbol.isdigit():
+            continue
+        constituents.append(
+            {
+                "symbol": symbol.zfill(6),
+                "name": None if pd.isna(item["名称"]) else str(item["名称"]),
+            }
+        )
+
+    return list({item["symbol"]: item for item in constituents}.values())
