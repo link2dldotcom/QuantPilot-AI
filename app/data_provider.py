@@ -106,6 +106,9 @@ def fetch_main_board_chinext_stocks() -> list[dict]:
             continue
 
         name = None if pd.isna(item["名称"]) else str(item["名称"]).strip()
+        normalized_name = (name or "").upper()
+        if normalized_name.startswith(("ST", "*ST", "S*ST", "退市")):
+            continue
         stocks_by_symbol[symbol] = {
             "symbol": symbol,
             "name": name or None,

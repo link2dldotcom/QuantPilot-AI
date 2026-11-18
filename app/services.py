@@ -17,6 +17,7 @@ from app.repository import (
     load_bars,
     save_scan,
     get_stored_symbols,
+    add_scored_stocks_to_management,
 )
 from app.config import settings
 from app.backtest import backtest_bars
@@ -167,7 +168,7 @@ def active_sector_top_stocks(db, limit: int = 10, sector_limit: int = 5):
     }
 
 
-def main_board_chinext_top_stocks(limit: int = 10):
+def main_board_chinext_top_stocks(db, limit: int = 10):
     candidates = fetch_main_board_chinext_stocks()
     scored = []
     insufficient_history_count = 0
@@ -195,6 +196,9 @@ def main_board_chinext_top_stocks(limit: int = 10):
 
     scored.sort(key=lambda result: (-result["total_score"], result["symbol"]))
     qualified = [result for result in scored if result["total_score"] > 80]
+    selected = qualified[:limit]
+    if selected:
+        add_scored_stocks_to_management(db, selected)
     return {
         "limit": limit,
         "minimum_score_exclusive": 80,
@@ -204,8 +208,9 @@ def main_board_chinext_top_stocks(limit: int = 10):
         "insufficient_history_count": insufficient_history_count,
         "error_count": len(failures),
         "failures": failures[:10],
-        "data_scope": "每次筛选从行情源获取股票清单和日线；不读取或更新本地历史行情。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
-        "stocks": qualified[:limit],
+        "managed_stock_count": len(selected),
+        "data_scope": "仅筛选当前在市的主板和创业板股票，排除ST及退市标记；每次从行情源获取股票清单和日线，不读取或更新本地历史行情。入选结果自动加入股票管理列表。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
+        "stocks": selected,
     }
 
 

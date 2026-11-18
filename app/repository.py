@@ -24,6 +24,22 @@ def upsert_stock(db: Session, symbol: str, name: str | None = None, group: str =
     return stock
 
 
+def add_scored_stocks_to_management(db: Session, stocks: list[dict]) -> None:
+    for item in stocks:
+        stock = db.get(Stock, item["symbol"])
+        if stock is None:
+            stock = Stock(
+                symbol=item["symbol"],
+                name=item.get("name"),
+                group="watchlist",
+            )
+            db.add(stock)
+        else:
+            stock.name = item.get("name") or stock.name
+            stock.enabled = True
+    db.commit()
+
+
 def get_stocks(db: Session, symbol: str | None = None):
     stmt = select(Stock).where(Stock.enabled.is_(True))
     if symbol:

@@ -91,9 +91,9 @@ def active_sector_top_stocks(
 
 
 @app.get("/api/main-board-chinext-top-stocks")
-def main_board_chinext_top_stocks():
+def main_board_chinext_top_stocks(db: Session = Depends(get_db)):
     try:
-        return get_main_board_chinext_top_stocks()
+        return get_main_board_chinext_top_stocks(db)
     except Exception as exc:
         raise HTTPException(
             status_code=502,

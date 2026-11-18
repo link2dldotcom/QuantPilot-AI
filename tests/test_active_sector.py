@@ -82,8 +82,14 @@ def test_fetch_main_board_chinext_stocks_filters_online_universe(monkeypatch):
         "stock_zh_a_spot_em",
         lambda: pd.DataFrame(
             {
-                "代码": ["000001", "003001", "600001", "300001", "301001", "688001", "830001"],
-                "名称": ["主板一", "主板二", "主板三", "创业一", "创业二", "科创板", "北交所"],
+                "代码": [
+                    "000001", "000002", "000003", "000004", "003001",
+                    "600001", "300001", "301001", "688001", "830001",
+                ],
+                "名称": [
+                    "主板一", "ST示例", "*ST示例", "退市示例", "主板二",
+                    "主板三", "创业一", "创业二", "科创板", "北交所",
+                ],
             }
         ),
     )
@@ -138,6 +144,8 @@ def test_sync_symbol_saves_missing_stock_name(monkeypatch):
 
 
 def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
     symbols = [f"000{number:03d}" for number in range(1, 12)]
     symbols.append("300001")
     candidates = [
@@ -168,7 +176,18 @@ def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch
 
     monkeypatch.setattr(services, "score_online_symbol", fake_score_online_symbol)
 
-    result = services.main_board_chinext_top_stocks()
+    with Session(engine) as db:
+        db.add(
+            Stock(
+                symbol="300001",
+                name="原有名称",
+                group="holding",
+                quantity=100,
+                cost_price=10,
+            )
+        )
+        db.commit()
+        result = services.main_board_chinext_top_stocks(db)
 
     assert result["candidate_count"] == 12
     assert result["scored_count"] == 11
@@ -177,6 +196,15 @@ def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch
     assert result["stocks"][0]["symbol"] == "300001"
     assert all(stock["total_score"] > 80 for stock in result["stocks"])
     assert "688001" not in [stock["symbol"] for stock in result["stocks"]]
+    assert result["managed_stock_count"] == 10
+    with Session(engine) as db:
+        managed_stocks = db.query(Stock).filter(Stock.enabled.is_(True)).all()
+        assert len(managed_stocks) == 10
+        assert db.get(Stock, "000002").group == "watchlist"
+        assert db.get(Stock, "000001") is None
+        holding = db.get(Stock, "300001")
+        assert holding.group == "holding"
+        assert holding.quantity == 100
 
 
 def test_active_sector_ranking_scores_only_locally_cached_members(monkeypatch):

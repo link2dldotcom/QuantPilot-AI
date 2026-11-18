@@ -129,9 +129,88 @@ type BoardRankingResult = {
   qualified_count: number
   insufficient_history_count: number
   error_count: number
+  managed_stock_count: number
   failures: { symbol: string; message: string }[]
   data_scope: string
   stocks: BoardRankStock[]
+}
+
+const boardRankingStorageKey = 'quantpilot-ai.board-ranking-result'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isBoardRankStock(value: unknown): value is BoardRankStock {
+  if (!isRecord(value)) return false
+  return typeof value.board === 'string'
+    && typeof value.symbol === 'string'
+    && (typeof value.name === 'string' || value.name === null)
+    && typeof value.trade_date === 'string'
+    && typeof value.close === 'number'
+    && typeof value.total_score === 'number'
+    && typeof value.signal === 'string'
+    && typeof value.available_factors_weight_pct === 'number'
+    && isStringArray(value.patterns)
+}
+
+function isBoardRankingResult(value: unknown): value is BoardRankingResult {
+  if (!isRecord(value)) return false
+  return typeof value.limit === 'number'
+    && typeof value.minimum_score_exclusive === 'number'
+    && typeof value.candidate_count === 'number'
+    && typeof value.scored_count === 'number'
+    && typeof value.qualified_count === 'number'
+    && typeof value.insufficient_history_count === 'number'
+    && typeof value.error_count === 'number'
+    && typeof value.managed_stock_count === 'number'
+    && typeof value.data_scope === 'string'
+    && Array.isArray(value.failures)
+    && value.failures.every((failure) => (
+      isRecord(failure)
+      && typeof failure.symbol === 'string'
+      && typeof failure.message === 'string'
+    ))
+    && Array.isArray(value.stocks)
+    && value.stocks.every(isBoardRankStock)
+}
+
+function loadBoardRankingResult(): BoardRankingResult | null {
+  let stored: string | null
+  try {
+    stored = window.localStorage.getItem(boardRankingStorageKey)
+  } catch (error) {
+    console.error('Unable to read the saved high-score ranking result.', error)
+    return null
+  }
+  if (!stored) return null
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stored)
+  } catch (error) {
+    console.error('Unable to parse the saved high-score ranking result.', error)
+    return null
+  }
+  if (!isBoardRankingResult(parsed)) {
+    console.error('The saved high-score ranking result has an unexpected shape.')
+    return null
+  }
+  return parsed
+}
+
+function saveBoardRankingResult(result: BoardRankingResult): boolean {
+  try {
+    window.localStorage.setItem(boardRankingStorageKey, JSON.stringify(result))
+    return true
+  } catch (error) {
+    console.error('Unable to save the high-score ranking result.', error)
+    return false
+  }
 }
 
 const pageDate = new Intl.DateTimeFormat('zh-CN', {
@@ -218,7 +297,7 @@ function App() {
   const [stocks, setStocks] = useState<Stock[]>([])
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
   const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
-  const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(null)
+  const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(loadBoardRankingResult)
   const [selectedSymbol, setSelectedSymbol] = useState('')
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
   const [busy, setBusy] = useState<BusyAction>(null)
@@ -328,11 +407,14 @@ function App() {
     setBusy('board-stocks')
     setError('')
     setNotice('')
-    setBoardRankingResult(null)
     try {
       const result = await request<BoardRankingResult>('/api/main-board-chinext-top-stocks')
       setBoardRankingResult(result)
-      setNotice(`筛选完成，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票${result.error_count > 0 ? `，${result.error_count} 只行情获取失败` : ''}`)
+      const saved = saveBoardRankingResult(result)
+      const managedStocks = await request<Stock[]>('/api/stocks')
+      setStocks(managedStocks)
+      setNotice(`筛选完成，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票，已将展示的 ${result.managed_stock_count} 只加入股票管理列表${result.error_count > 0 ? `，${result.error_count} 只行情获取失败` : ''}`)
+      if (!saved) setError('筛选结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '主板和创业板筛选失败')
     } finally {
@@ -515,7 +597,7 @@ function App() {
     overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
     'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
-    'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '在线获取主板和创业板日线并筛选评分大于80的前10只，不使用本地历史行情。' },
+    'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
@@ -824,21 +906,21 @@ function BoardStocksRanking({ result, busy, onRun }: {
   return (
     <>
       <section className="toolbar-panel">
-        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>主板与创业板高分筛选</strong><p>每次在线获取日线数据，不读取本地历史行情；严格筛选评分大于80的前10只。</p></div></div>
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>主板与创业板高分筛选</strong><p>排除ST及退市股票；每次在线获取日线，不读取本地历史行情，入选结果自动加入股票管理列表。</p></div></div>
         <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '筛选中…' : '开始筛选'}</button>
       </section>
 
       {result ? (
         <>
           <section className="stats-grid">
-            <StatCard label="候选股票" value={String(result.candidate_count)} detail="行情源实时返回的两个板块股票" icon="stocks" tone="blue" />
+            <StatCard label="候选股票" value={String(result.candidate_count)} detail="已排除ST和退市股票" icon="stocks" tone="blue" />
             <StatCard label="有效评分" value={String(result.scored_count)} detail={`在线历史不足 ${result.insufficient_history_count} 只`} icon="scan" tone="violet" />
             <StatCard label={`评分大于${result.minimum_score_exclusive}`} value={String(result.qualified_count)} detail={`合计最多返回 ${result.limit} 只`} icon="chart" tone="green" />
             <StatCard label="行情获取失败" value={String(result.error_count)} detail="行情源请求失败或评分异常" icon="sync" tone="amber" />
           </section>
 
           <section className="panel active-sector-panel">
-            <PanelHeading title={`评分大于80的前${result.limit}名`} subtitle="主板和创业板合并排名，按总分从高到低排序" />
+            <PanelHeading title={`评分大于80的前${result.limit}名`} subtitle="主板和创业板合并排名，按总分从高到低排序；结果保存在当前浏览器中" />
             <div className="table-scroll">
               <table className="data-table">
                 <thead><tr><th>排名</th><th>板块</th><th>股票</th><th>评分</th><th>信号</th><th>覆盖率</th><th>日期</th></tr></thead>
