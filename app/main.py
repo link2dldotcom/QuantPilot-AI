@@ -80,7 +80,9 @@ def sync_data(
     end_date = latest_completed_daily_end_date() if closed_daily_bars_only else None
     for stock in stocks:
         try:
-            results.append(sync_symbol(db, stock.symbol, end_date=end_date))
+            result = sync_symbol(db, stock.symbol, end_date=end_date)
+            result["requested_end_date"] = end_date
+            results.append(result)
         except Exception as exc:
             results.append({"symbol": stock.symbol, "status": "error", "message": str(exc)})
     return results

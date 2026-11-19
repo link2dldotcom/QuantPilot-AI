@@ -31,28 +31,70 @@ def latest_completed_daily_end_date(now: datetime | None = None) -> str:
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
-    """Fetch daily A-share bars from AkShare Eastmoney endpoint.
-
-    AkShare dates use YYYYMMDD. Returned volume is generally shares for this endpoint.
-    Verify units and schema after provider updates before using for production.
-    """
+    """Fetch daily bars from Eastmoney, falling back to Tencent on failure."""
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
-    raw = ak.stock_zh_a_hist_em(
-        symbol=symbol,
-        period="daily",
-        start_date=start,
-        end_date=end,
-        adjust=settings.akshare_adjust,
+    providers = (
+        (
+            "eastmoney",
+            lambda: ak.stock_zh_a_hist_em(
+                symbol=symbol,
+                period="daily",
+                start_date=start,
+                end_date=end,
+                adjust=settings.akshare_adjust,
+            ),
+        ),
+        (
+            "tencent",
+            lambda: ak.stock_zh_a_hist_tx(
+                symbol=symbol,
+                start_date=start,
+                end_date=end,
+                adjust=settings.akshare_adjust,
+            ),
+        ),
     )
+    failures = []
+    for provider, fetch in providers:
+        try:
+            frame = _normalize_daily_bars(fetch(), provider)
+        except Exception as exc:
+            failures.append(f"{provider}: {exc}")
+            continue
+
+        frame.attrs["data_source"] = provider
+        if failures:
+            frame.attrs["data_source_warning"] = (
+                "东方财富日线接口不可用，已自动切换腾讯日线数据"
+            )
+        return frame
+
+    raise RuntimeError("日线数据源均不可用：" + "；".join(failures))
+
+
+def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
     if raw is None or raw.empty:
-        return pd.DataFrame()
+        raise ValueError("provider returned no daily bars")
+    if provider == "eastmoney":
+        column_map = COLUMN_MAP
+        required_source_columns = ("日期", "开盘", "收盘", "最高", "最低", "成交量")
+    elif provider == "tencent":
+        column_map = {
+            "date": "trade_date",
+            "turnover": "turnover_rate",
+        }
+        required_source_columns = ("date", "open", "close", "high", "low", "volume")
+    else:
+        raise ValueError(f"Unsupported daily data provider: {provider}")
 
-    missing = [col for col in ("日期", "开盘", "收盘", "最高", "最低", "成交量") if col not in raw.columns]
+    missing = [column for column in required_source_columns if column not in raw.columns]
     if missing:
-        raise ValueError(f"AkShare response missing columns: {missing}; received={list(raw.columns)}")
+        raise ValueError(
+            f"{provider} response missing columns: {missing}; received={list(raw.columns)}"
+        )
 
-    df = raw.rename(columns=COLUMN_MAP).copy()
+    df = raw.rename(columns=column_map).copy()
     df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
     numeric_cols = ["open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]
     for col in numeric_cols:
@@ -63,12 +105,16 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
         df["amount"] = None
     if "turnover_rate" not in df.columns:
         df["turnover_rate"] = None
+    df = df.sort_values("trade_date")
     if "pct_change" not in df.columns:
         df["pct_change"] = df["close"].pct_change() * 100
 
     df = df.dropna(subset=["trade_date", "open", "high", "low", "close", "volume"])
-    df = df.sort_values("trade_date").drop_duplicates("trade_date", keep="last")
-    return df[["trade_date", "open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]]
+    return (
+        df.drop_duplicates("trade_date", keep="last")
+        [["trade_date", "open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]]
+        .reset_index(drop=True)
+    )
 
 
 def fetch_stock_name(symbol: str) -> str | None:

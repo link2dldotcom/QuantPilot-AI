@@ -51,6 +51,9 @@ def sync_symbol(db, symbol: str, end_date: str | None = None):
             "rows": 0,
             "warnings": warnings,
         }
+    data_source_warning = frame.attrs.get("data_source_warning")
+    if data_source_warning:
+        warnings.append(data_source_warning)
     save_bars(db, symbol, frame)
     supplemental, supplemental_warnings = fetch_supplemental_factors(symbol)
     warnings.extend(supplemental_warnings)
@@ -62,6 +65,7 @@ def sync_symbol(db, symbol: str, end_date: str | None = None):
         "status": "partial" if warnings else "ok",
         "rows": len(frame),
         "latest_date": str(frame.iloc[-1]["trade_date"]),
+        "data_source": frame.attrs.get("data_source"),
         "supplemental_rows": len(supplemental),
         "warnings": warnings,
     }

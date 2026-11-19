@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import pytest
 
 from app import data_provider
 
@@ -49,3 +50,74 @@ def test_fetch_daily_bars_uses_current_akshare_history_api(monkeypatch):
     }
     assert result.iloc[0]["trade_date"] == pd.Timestamp("2025-01-02").date()
     assert result.iloc[0]["volume"] == 1000
+    assert result.attrs["data_source"] == "eastmoney"
+
+
+def test_fetch_daily_bars_falls_back_to_tencent_when_eastmoney_fails(monkeypatch):
+    received = {}
+
+    def fail_eastmoney(**kwargs):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_em",
+        fail_eastmoney,
+    )
+
+    def fake_tencent_history(**kwargs):
+        received.update(kwargs)
+        return pd.DataFrame(
+            {
+                "date": ["2025-01-02", "2025-01-03"],
+                "open": [10.0, 10.5],
+                "close": [10.5, 11.0],
+                "high": [11.0, 11.5],
+                "low": [9.5, 10.0],
+                "volume": [1000, 1200],
+                "amount": [10500, 13200],
+                "turnover": [0.01, 0.02],
+            }
+        )
+
+    monkeypatch.setattr(data_provider.ak, "stock_zh_a_hist_tx", fake_tencent_history)
+
+    result = data_provider.fetch_daily_bars("300043", "20250101", "20250131")
+
+    assert received == {
+        "symbol": "300043",
+        "start_date": "20250101",
+        "end_date": "20250131",
+        "adjust": data_provider.settings.akshare_adjust,
+    }
+    assert result["trade_date"].tolist() == [
+        pd.Timestamp("2025-01-02").date(),
+        pd.Timestamp("2025-01-03").date(),
+    ]
+    assert result["turnover_rate"].tolist() == [0.01, 0.02]
+    assert pd.isna(result.loc[0, "pct_change"])
+    assert result.loc[1, "pct_change"] == pytest.approx(4.7619, abs=0.001)
+    assert result.attrs["data_source"] == "tencent"
+    assert "腾讯" in result.attrs["data_source_warning"]
+
+
+def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
+    def fail_eastmoney(**kwargs):
+        raise RuntimeError("rate limited")
+
+    def fail_tencent(**kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_em",
+        fail_eastmoney,
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_tx",
+        fail_tencent,
+    )
+
+    with pytest.raises(RuntimeError, match="eastmoney.*tencent"):
+        data_provider.fetch_daily_bars("300043", "20250101", "20250131")

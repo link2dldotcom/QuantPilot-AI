@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
 type View = 'overview' | 'scan' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
@@ -118,6 +118,8 @@ type SyncResult = {
   rows?: number
   supplemental_rows?: number
   latest_date?: string
+  requested_end_date?: string | null
+  data_source?: string
   warnings?: string[]
   message?: string
 }
@@ -268,6 +270,25 @@ const pageDate = new Intl.DateTimeFormat('zh-CN', {
   day: 'numeric',
 }).format(new Date())
 
+function closedDailyEndDateKey(): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date())
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? ''
+  const cutoff = new Date(Date.UTC(Number(value('year')), Number(value('month')) - 1, Number(value('day'))))
+  const hour = Number(value('hour'))
+  const minute = Number(value('minute'))
+  if (hour < 15 || (hour === 15 && minute < 5)) cutoff.setUTCDate(cutoff.getUTCDate() - 1)
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${cutoff.getUTCFullYear()}${pad(cutoff.getUTCMonth() + 1)}${pad(cutoff.getUTCDate())}`
+}
+
 const factorLabels: Record<string, string> = {
   trend: '趋势',
   volume_price: '量价',
@@ -348,6 +369,7 @@ function App() {
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
   const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
   const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(loadBoardRankingResult)
+  const closedDailySyncs = useRef(new Map<string, { window: string; result: SyncResult }>())
   const [selectedSymbol, setSelectedSymbol] = useState('')
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
   const [busy, setBusy] = useState<BusyAction>(null)
@@ -482,11 +504,23 @@ function App() {
     setError('')
     setNotice('')
     try {
+      const syncWindow = closedDailyEndDateKey()
       const results = await request<SyncResult[]>(
-        `/api/data/sync${selectedSymbol ? `?symbol=${encodeURIComponent(selectedSymbol)}` : ''}`,
+        `/api/data/sync?${new URLSearchParams({
+          ...(selectedSymbol ? { symbol: selectedSymbol } : {}),
+          closed_daily_bars_only: 'true',
+        })}`,
         { method: 'POST' },
       )
       setSyncResults(results)
+      for (const result of results) {
+        if (result.status !== 'error' && result.status !== 'no_data' && result.latest_date) {
+          closedDailySyncs.current.set(result.symbol, {
+            window: result.requested_end_date ?? syncWindow,
+            result,
+          })
+        }
+      }
       setStocks((current) => current.map((stock) => {
         const result = results.find((item) => item.symbol === stock.symbol)
         return !stock.name && result?.name ? { ...stock, name: result.name } : stock
@@ -555,16 +589,29 @@ function App() {
     setNotice('')
     setOverviewAnalysis(null)
     try {
-      const syncParams = new URLSearchParams({
-        symbol: selectedSymbol,
-        closed_daily_bars_only: 'true',
-      })
-      const syncResults = await request<SyncResult[]>(`/api/data/sync?${syncParams}`, { method: 'POST' })
-      const syncResult = syncResults.find((item) => item.symbol === selectedSymbol)
-      if (!syncResult || syncResult.status === 'error' || syncResult.status === 'no_data' || !syncResult.latest_date) {
-        throw new Error(syncResult?.message ?? '未能获取最新已收盘日线，无法生成今日操作参考')
+      const syncWindow = closedDailyEndDateKey()
+      let syncResult = closedDailySyncs.current.get(selectedSymbol)?.window === syncWindow
+        ? closedDailySyncs.current.get(selectedSymbol)?.result
+        : undefined
+      if (!syncResult) {
+        const syncParams = new URLSearchParams({
+          symbol: selectedSymbol,
+          closed_daily_bars_only: 'true',
+        })
+        const syncResults = await request<SyncResult[]>(`/api/data/sync?${syncParams}`, { method: 'POST' })
+        syncResult = syncResults.find((item) => item.symbol === selectedSymbol)
+        if (!syncResult || syncResult.status === 'error' || syncResult.status === 'no_data' || !syncResult.latest_date) {
+          throw new Error(syncResult?.message ?? '未能获取最新已收盘日线，无法生成今日操作参考')
+        }
+        closedDailySyncs.current.set(selectedSymbol, {
+          window: syncResult.requested_end_date ?? syncWindow,
+          result: syncResult,
+        })
+        setSyncResults(syncResults)
       }
-      setSyncResults(syncResults)
+      if (!syncResult.latest_date) {
+        throw new Error('同步结果缺少最新行情日期，无法生成今日操作参考')
+      }
 
       const params = new URLSearchParams({
         symbol: selectedSymbol,
@@ -578,7 +625,8 @@ function App() {
       setOverviewAnalysis(result)
       const signalCount = result.chart_data?.filter((point) => point.buy || point.sell).length ?? 0
       const adviceTitle = result.today_advice?.title
-      setNotice(`分析完成：行情已更新至${syncResult.latest_date}，${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}`)
+      const sourceLabel = syncResult.data_source === 'tencent' ? '腾讯备用源' : '东方财富'
+      setNotice(`分析完成：行情已更新至${syncResult.latest_date}（${sourceLabel}），${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '策略分析失败')
     } finally {
