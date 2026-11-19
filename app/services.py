@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from app.data_provider import (
     fetch_active_sectors,
     fetch_daily_bars,
+    fetch_market_index_bars,
     fetch_main_board_chinext_stocks,
     fetch_sector_constituents,
     fetch_stock_name,
@@ -10,12 +11,15 @@ from app.data_provider import (
 from app.indicators import add_indicators
 from app.scoring import score_latest
 from app.models import Stock
+from app.market_filter import BENCHMARK_INDEX_CODE
 from app.repository import (
     get_stocks,
     save_bars,
     save_supplemental_factors,
     load_bars,
+    load_market_index_bars,
     save_scan,
+    save_market_index_bars,
     get_stored_symbols,
     add_scored_stocks_to_management,
 )
@@ -67,6 +71,25 @@ def sync_symbol(db, symbol: str, end_date: str | None = None):
         "latest_date": str(frame.iloc[-1]["trade_date"]),
         "data_source": frame.attrs.get("data_source"),
         "supplemental_rows": len(supplemental),
+        "warnings": warnings,
+    }
+
+
+def sync_market_index(db, end_date: str | None = None):
+    frame = fetch_market_index_bars(
+        BENCHMARK_INDEX_CODE,
+        end_date=end_date,
+    )
+    save_market_index_bars(db, BENCHMARK_INDEX_CODE, frame)
+    warnings = []
+    data_source_warning = frame.attrs.get("data_source_warning")
+    if data_source_warning:
+        warnings.append(data_source_warning)
+    return {
+        "index_code": BENCHMARK_INDEX_CODE,
+        "status": "partial" if warnings else "ok",
+        "latest_date": str(frame.iloc[-1]["trade_date"]),
+        "data_source": frame.attrs.get("data_source"),
         "warnings": warnings,
     }
 
@@ -247,6 +270,7 @@ def backtest_symbol(
     if bars.empty:
         raise ValueError(f"No stored daily bars for {symbol}; fetch data first")
     stock = db.get(Stock, symbol)
+    market_index_bars = load_market_index_bars(db, BENCHMARK_INDEX_CODE)
     position_quantity = stock.quantity if stock else 0
     if strategy == "oversold_rebound":
         result = backtest_oversold_rebound(
@@ -254,6 +278,7 @@ def backtest_symbol(
             initial_capital=initial_capital,
             position_quantity=position_quantity,
             cost_price=stock.cost_price if stock else None,
+            market_index_bars=market_index_bars,
         )
     elif strategy == "score_threshold":
         result = backtest_bars(
@@ -264,6 +289,7 @@ def backtest_symbol(
             entry_score_threshold=entry_score_threshold,
             exit_score_threshold=exit_score_threshold,
             position_quantity=position_quantity,
+            market_index_bars=market_index_bars,
         )
     else:
         raise ValueError(f"Unknown backtest strategy: {strategy}")
@@ -283,11 +309,13 @@ def recommend_backtest_symbol(
     bars = load_bars(db, symbol)
     if bars.empty:
         raise ValueError(f"No stored daily bars for {symbol}; fetch data first")
+    market_index_bars = load_market_index_bars(db, BENCHMARK_INDEX_CODE)
     recommendation = recommend_backtest_conditions(
         bars,
         initial_capital=initial_capital,
         cost_rate=cost_rate,
         minimum_history_days=settings.min_history_days,
+        market_index_bars=market_index_bars,
     )
     result = backtest_bars(
         bars,
@@ -296,6 +324,7 @@ def recommend_backtest_symbol(
         minimum_history_days=settings.min_history_days,
         entry_score_threshold=recommendation["entry_score_threshold"],
         exit_score_threshold=recommendation["exit_score_threshold"],
+        market_index_bars=market_index_bars,
     )
     stock = db.get(Stock, symbol)
     return {

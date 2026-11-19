@@ -9,6 +9,8 @@ import backtrader as bt
 import numpy as np
 import pandas as pd
 
+from app.market_filter import add_market_buy_filter, market_filter_check
+
 
 TRADING_DAYS_PER_YEAR = 252
 COMMISSION_RATE = 0.00025
@@ -312,6 +314,7 @@ def backtest_oversold_rebound(
     initial_capital: float = 100_000,
     position_quantity: int = 0,
     cost_price: float | None = None,
+    market_index_bars: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Run the specified long-only strategy on an OHLCV DataFrame."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -322,7 +325,12 @@ def backtest_oversold_rebound(
         not math.isfinite(cost_price) or cost_price <= 0
     ):
         raise ValueError("cost_price must be a finite positive number")
-    data = add_oversold_indicators(bars)
+    data = add_market_buy_filter(
+        add_oversold_indicators(bars),
+        market_index_bars,
+    )
+    data["stock_buy_signal"] = data["buy_signal"]
+    data["buy_signal"] = data["buy_signal"] & data["market_buy_allowed"]
     if len(data) < 50:
         raise ValueError(f"Insufficient history: got {len(data)} rows; need at least 50")
 
@@ -418,7 +426,10 @@ def backtest_oversold_rebound(
 
     return {
         "strategy": "oversold_rebound",
-        "entry_rule": "BOLL下轨支撑 + KDJ超卖拐头 + MACD绿柱缩短 + 成交量低于10/50日均量",
+        "entry_rule": (
+            "BOLL下轨支撑 + KDJ超卖拐头 + MACD绿柱缩短 + 成交量低于10/50日均量；"
+            "且上证综指收盘高于MA20或当日跌幅小于1.5%"
+        ),
         "exit_rule": "中轨减半；中轨未放量站稳离场；上轨/J>85止盈；下轨破位/20日新低/-5%止损",
         "execution": "next_open",
         "initial_capital": round(initial_capital, 2),
@@ -509,6 +520,7 @@ def _oversold_today_advice(
                 f"50日均量{float(latest['ma50_vol']):,.0f}"
             ),
         },
+        market_filter_check(latest),
         {
             "name": "KDJ金叉（可选加分）",
             "passed": None,
@@ -529,6 +541,12 @@ def _oversold_today_advice(
         }
 
     if position_quantity == 0:
+        if bool(latest["stock_buy_signal"]) and not bool(latest["market_buy_allowed"]):
+            return advice(
+                "wait",
+                "大盘过滤未通过，暂停买入",
+                "个股A-D抄底条件已满足，但上证综指未满足市场过滤条件或指数数据不可用，按规则暂停新买入。",
+            )
         if bool(latest["buy_signal"]):
             return advice(
                 "buy",

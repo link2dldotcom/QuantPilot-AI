@@ -2,7 +2,13 @@ import pandas as pd
 from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models import Stock, DailyBar, SupplementalDailyFactor, ScanResult
+from app.models import (
+    Stock,
+    DailyBar,
+    MarketIndexBar,
+    SupplementalDailyFactor,
+    ScanResult,
+)
 
 
 def upsert_stock(db: Session, symbol: str, name: str | None = None, group: str = "watchlist",
@@ -101,6 +107,38 @@ def load_bars(db: Session, symbol: str):
         columns=["trade_date", "chip_concentration_70", "main_net_inflow"],
     )
     return bars.merge(factors, on="trade_date", how="left")
+
+
+def save_market_index_bars(db: Session, index_code: str, frame):
+    for item in frame.to_dict("records"):
+        trade_date = item["trade_date"]
+        record = db.get(MarketIndexBar, (index_code, trade_date))
+        if record is None:
+            record = MarketIndexBar(index_code=index_code, trade_date=trade_date)
+            db.add(record)
+        record.close = float(item["close"])
+        change = item.get("pct_change")
+        record.pct_change = None if change is None or pd.isna(change) else float(change)
+    db.commit()
+
+
+def load_market_index_bars(db: Session, index_code: str):
+    rows = db.scalars(
+        select(MarketIndexBar)
+        .where(MarketIndexBar.index_code == index_code)
+        .order_by(MarketIndexBar.trade_date)
+    ).all()
+    return pd.DataFrame(
+        [
+            {
+                "trade_date": row.trade_date,
+                "close": row.close,
+                "pct_change": row.pct_change,
+            }
+            for row in rows
+        ],
+        columns=["trade_date", "close", "pct_change"],
+    )
 
 
 def save_supplemental_factors(db: Session, symbol: str, frame):

@@ -9,6 +9,17 @@ from app.backtest import (
 )
 
 
+def _market_index_bars(bars):
+    dates = list(bars["trade_date"])
+    previous_date = (pd.Timestamp(dates[0]) - pd.Timedelta(days=1)).date()
+    return pd.DataFrame(
+        {
+            "trade_date": [previous_date, *dates],
+            "close": [100.0] * (len(dates) + 1),
+        }
+    )
+
+
 def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
     rows = 65
     opens = [100.0] * rows
@@ -35,7 +46,13 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
         return {"total_score": history.iloc[-1]["mock_score"]}
 
     monkeypatch.setattr(backtest_module, "score_latest", fake_score_latest)
-    result = backtest_bars(frame, initial_capital=10_000, cost_rate=0.001)
+    index_bars = _market_index_bars(frame)
+    result = backtest_bars(
+        frame,
+        initial_capital=10_000,
+        cost_rate=0.001,
+        market_index_bars=index_bars,
+    )
 
     assert result["trade_count"] == 2
     assert result["trades"][0]["entry_date"] == str(frame.iloc[60]["trade_date"])
@@ -69,8 +86,9 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
         cost_rate=0.001,
         entry_score_threshold=65,
         exit_score_threshold=40,
+        market_index_bars=index_bars,
     )
-    assert custom_result["entry_rule"] == "score >= 65"
+    assert "score >= 65" in custom_result["entry_rule"]
     assert custom_result["exit_rule"] == "score < 40"
     assert custom_result["trades"][1]["exit_reason"] == "end_of_period"
 
@@ -79,8 +97,9 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
         initial_capital=10_000,
         entry_score_threshold=75,
         exit_score_threshold=50,
+        market_index_bars=index_bars,
     )
-    assert higher_entry_result["entry_rule"] == "score >= 75"
+    assert "score >= 75" in higher_entry_result["entry_rule"]
     assert higher_entry_result["trade_count"] == 0
 
     with pytest.raises(ValueError, match="exit_score_threshold must be less"):
@@ -89,6 +108,34 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
             entry_score_threshold=50,
             exit_score_threshold=50,
         )
+
+
+def test_score_strategy_blocks_buys_when_market_filter_fails(monkeypatch):
+    rows = 65
+    frame = pd.DataFrame(
+        {
+            "trade_date": pd.date_range("2025-01-01", periods=rows).date,
+            "open": [100.0] * rows,
+            "high": [101.0] * rows,
+            "low": [99.0] * rows,
+            "close": [100.0] * rows,
+            "volume": [1000.0] * rows,
+            "mock_score": [70.0 if index == 59 else 0.0 for index in range(rows)],
+        }
+    )
+    index_bars = _market_index_bars(frame)
+    index_bars.loc[60, "close"] = 98
+    monkeypatch.setattr(backtest_module, "score_latest", lambda history: {
+        "total_score": history.iloc[-1]["mock_score"]
+    })
+
+    result = backtest_bars(
+        frame,
+        market_index_bars=index_bars,
+        minimum_history_days=60,
+    )
+
+    assert result["trade_count"] == 0
 
 
 def test_recommends_thresholds_with_highest_historical_return(monkeypatch):
@@ -115,6 +162,7 @@ def test_recommends_thresholds_with_highest_historical_return(monkeypatch):
         initial_capital=10_000,
         cost_rate=0,
         minimum_history_days=1,
+        market_index_bars=_market_index_bars(frame),
     )
 
     assert recommendation["entry_score_threshold"] == 80
@@ -128,6 +176,7 @@ def test_recommends_thresholds_with_highest_historical_return(monkeypatch):
         minimum_history_days=1,
         entry_score_threshold=recommendation["entry_score_threshold"],
         exit_score_threshold=recommendation["exit_score_threshold"],
+        market_index_bars=_market_index_bars(frame),
     )
     assert result["total_return_pct"] == recommendation["estimated_total_return_pct"]
 
@@ -144,17 +193,35 @@ def test_score_strategy_today_advice_considers_managed_position():
     )
     factor_scores = {name: 10.0 for name in factor_names}
     factor_details = {name: f"{name} details" for name in factor_names}
+    market_check = {
+        "name": "大盘过滤：上证综指",
+        "passed": True,
+        "description": "指数条件满足",
+    }
     entry = _score_today_advice(
-        70, 65, 50, 0, "2025-01-01", factor_scores, factor_details
+        70, 65, 50, 0, "2025-01-01", factor_scores, factor_details, market_check
     )
     assert entry["action"] == "buy"
     assert "最新总分70.0/100" in entry["detail"]
-    assert len(entry["checks"]) == 7
+    assert len(entry["checks"]) == 8
     assert entry["checks"][0]["description"] == "贡献10.0分；trend details"
     assert entry["signal_date"] == "2025-01-01"
 
     exit_signal = _score_today_advice(
-        40, 65, 50, 300, "2025-01-01", factor_scores, factor_details
+        40, 65, 50, 300, "2025-01-01", factor_scores, factor_details, market_check
     )
     assert exit_signal["action"] == "sell"
     assert exit_signal["suggested_quantity"] == 300
+
+    blocked_entry = _score_today_advice(
+        70,
+        65,
+        50,
+        0,
+        "2025-01-01",
+        factor_scores,
+        factor_details,
+        {**market_check, "passed": False},
+    )
+    assert blocked_entry["action"] == "wait"
+    assert blocked_entry["title"] == "大盘过滤未通过，暂停买入"

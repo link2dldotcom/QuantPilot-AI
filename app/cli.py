@@ -1,8 +1,15 @@
 import argparse
 from app.db import init_db, SessionLocal
 from app.backtest import ENTRY_SCORE, EXIT_SCORE
+from app.data_provider import latest_completed_daily_end_date
+from app.market_filter import BENCHMARK_INDEX_CODE
 from app.repository import upsert_stock, get_stocks
-from app.services import sync_symbol, scan_universe, backtest_symbol
+from app.services import (
+    backtest_symbol,
+    scan_universe,
+    sync_market_index,
+    sync_symbol,
+)
 
 
 def main():
@@ -50,11 +57,21 @@ def main():
             stocks = get_stocks(db, args.symbol)
             if not stocks:
                 print("No enabled stocks found. Add a stock first.")
+            end_date = latest_completed_daily_end_date()
             for stock in stocks:
                 try:
-                    print(sync_symbol(db, stock.symbol))
+                    print(sync_symbol(db, stock.symbol, end_date=end_date))
                 except Exception as exc:
                     print({"symbol": stock.symbol, "status": "error", "message": str(exc)})
+            if stocks:
+                try:
+                    print(sync_market_index(db, end_date=end_date))
+                except Exception as exc:
+                    print({
+                        "index_code": BENCHMARK_INDEX_CODE,
+                        "status": "error",
+                        "message": str(exc),
+                    })
         elif args.command == "scan":
             for result in scan_universe(db, args.symbol):
                 print(result)

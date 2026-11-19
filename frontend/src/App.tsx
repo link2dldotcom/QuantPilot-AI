@@ -120,6 +120,13 @@ type SyncResult = {
   latest_date?: string
   requested_end_date?: string | null
   data_source?: string
+  market_index_sync?: {
+    index_code: string
+    status: string
+    latest_date?: string
+    data_source?: string
+    message?: string
+  }
   warnings?: string[]
   message?: string
 }
@@ -514,7 +521,12 @@ function App() {
       )
       setSyncResults(results)
       for (const result of results) {
-        if (result.status !== 'error' && result.status !== 'no_data' && result.latest_date) {
+        if (
+          result.status !== 'error'
+          && result.status !== 'no_data'
+          && result.market_index_sync?.status !== 'error'
+          && result.latest_date
+        ) {
           closedDailySyncs.current.set(result.symbol, {
             window: result.requested_end_date ?? syncWindow,
             result,
@@ -525,7 +537,11 @@ function App() {
         const result = results.find((item) => item.symbol === stock.symbol)
         return !stock.name && result?.name ? { ...stock, name: result.name } : stock
       }))
-      const partialCount = results.filter((result) => result.status === 'partial' || result.status === 'error').length
+      const partialCount = results.filter((result) =>
+        result.status === 'partial'
+        || result.status === 'error'
+        || result.market_index_sync?.status === 'error',
+      ).length
       setNotice(partialCount > 0 ? `同步完成，${partialCount} 只股票有补充数据警告` : `同步完成，共 ${results.length} 只股票`)
       await loadScanResults()
       setApiOnline(true)
@@ -603,10 +619,12 @@ function App() {
         if (!syncResult || syncResult.status === 'error' || syncResult.status === 'no_data' || !syncResult.latest_date) {
           throw new Error(syncResult?.message ?? '未能获取最新已收盘日线，无法生成今日操作参考')
         }
-        closedDailySyncs.current.set(selectedSymbol, {
-          window: syncResult.requested_end_date ?? syncWindow,
-          result: syncResult,
-        })
+        if (syncResult.market_index_sync?.status !== 'error') {
+          closedDailySyncs.current.set(selectedSymbol, {
+            window: syncResult.requested_end_date ?? syncWindow,
+            result: syncResult,
+          })
+        }
         setSyncResults(syncResults)
       }
       if (!syncResult.latest_date) {
@@ -626,7 +644,10 @@ function App() {
       const signalCount = result.chart_data?.filter((point) => point.buy || point.sell).length ?? 0
       const adviceTitle = result.today_advice?.title
       const sourceLabel = syncResult.data_source === 'tencent' ? '腾讯备用源' : '东方财富'
-      setNotice(`分析完成：行情已更新至${syncResult.latest_date}（${sourceLabel}），${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}`)
+      const indexWarning = syncResult.market_index_sync?.status === 'error'
+        ? '；上证综指数据不可用，已暂停新买入'
+        : ''
+      setNotice(`分析完成：行情已更新至${syncResult.latest_date}（${sourceLabel}），${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}${indexWarning}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '策略分析失败')
     } finally {

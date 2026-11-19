@@ -9,6 +9,7 @@ from app.config import settings
 from app.data_provider import latest_completed_daily_end_date
 from app.db import init_db, get_db
 from app.models import Stock
+from app.market_filter import BENCHMARK_INDEX_CODE
 from app.schemas import (
     StockCreate,
     StockOut,
@@ -23,6 +24,7 @@ from app.services import (
     main_board_chinext_top_stocks as get_main_board_chinext_top_stocks,
     scan_universe,
     sync_symbol,
+    sync_market_index,
     backtest_symbol,
     recommend_backtest_symbol,
 )
@@ -85,6 +87,27 @@ def sync_data(
             results.append(result)
         except Exception as exc:
             results.append({"symbol": stock.symbol, "status": "error", "message": str(exc)})
+    try:
+        market_index_sync = sync_market_index(db, end_date=end_date)
+    except Exception as exc:
+        market_index_sync = {
+            "index_code": BENCHMARK_INDEX_CODE,
+            "status": "error",
+            "message": str(exc),
+        }
+    for result in results:
+        result["market_index_sync"] = market_index_sync
+        if market_index_sync["status"] == "error":
+            result.setdefault("warnings", []).append(
+                f"上证综指数据同步失败：{market_index_sync['message']}"
+            )
+        elif market_index_sync.get("warnings"):
+            result.setdefault("warnings", []).extend(market_index_sync["warnings"])
+        if result["status"] == "ok" and (
+            market_index_sync["status"] == "error"
+            or market_index_sync["status"] == "partial"
+        ):
+            result["status"] = "partial"
     return results
 
 

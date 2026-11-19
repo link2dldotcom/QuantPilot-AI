@@ -3,6 +3,7 @@ import math
 import pandas as pd
 
 from app.indicators import add_indicators
+from app.market_filter import add_market_buy_filter, market_filter_check
 from app.scoring import score_latest
 
 
@@ -65,6 +66,7 @@ def backtest_bars(
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
     position_quantity: int = 0,
+    market_index_bars: pd.DataFrame | None = None,
 ) -> dict:
     """Backtest the score-threshold strategy using next-session open fills."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -79,7 +81,10 @@ def backtest_bars(
         raise ValueError("exit_score_threshold must be less than entry_score_threshold")
     if position_quantity < 0:
         raise ValueError("position_quantity must not be negative")
-    data = _prepare_backtest_data(bars, minimum_history_days)
+    data = add_market_buy_filter(
+        _prepare_backtest_data(bars, minimum_history_days),
+        market_index_bars,
+    )
     scores = _calculate_historical_scores(data, minimum_history_days)
     latest_score_result = score_latest(data)
     latest_score = float(latest_score_result["total_score"])
@@ -127,7 +132,11 @@ def backtest_bars(
         score = scores[index]
         if score is None:
             continue
-        if shares == 0 and score >= entry_score_threshold:
+        if (
+            shares == 0
+            and score >= entry_score_threshold
+            and bool(row["market_buy_allowed"])
+        ):
             pending_action = "buy"
         elif shares > 0 and score < exit_score_threshold:
             pending_action = "sell"
@@ -197,11 +206,15 @@ def backtest_bars(
         _date_key(data.iloc[-1]["trade_date"]),
         latest_score_result.get("factor_scores", {}),
         latest_score_result.get("factor_details", {}),
+        market_filter_check(data.iloc[-1]),
     )
 
     return {
         "strategy": "score_threshold",
-        "entry_rule": f"score >= {entry_score_threshold}",
+        "entry_rule": (
+            f"score >= {entry_score_threshold} 且上证综指收盘高于MA20"
+            "或当日跌幅小于1.5%"
+        ),
         "exit_rule": f"score < {exit_score_threshold}",
         "execution": "next_open",
         "initial_capital": round(initial_capital, 2),
@@ -234,6 +247,7 @@ def recommend_backtest_conditions(
     initial_capital: float = 100_000,
     cost_rate: float = 0.001,
     minimum_history_days: int = 60,
+    market_index_bars: pd.DataFrame | None = None,
 ) -> dict:
     """Find integer score thresholds maximizing ending equity in the given history."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -241,7 +255,10 @@ def recommend_backtest_conditions(
     if not math.isfinite(cost_rate) or not 0 <= cost_rate < 1:
         raise ValueError("cost_rate must be finite and between 0 and 1")
 
-    data = _prepare_backtest_data(bars, minimum_history_days)
+    data = add_market_buy_filter(
+        _prepare_backtest_data(bars, minimum_history_days),
+        market_index_bars,
+    )
     scores = _calculate_historical_scores(data, minimum_history_days)
     open_prices = data["open"].tolist()
     close_prices = data["close"].tolist()
@@ -258,6 +275,7 @@ def recommend_backtest_conditions(
                 scores,
                 open_prices,
                 close_prices,
+                data["market_buy_allowed"].tolist(),
                 initial_capital,
                 cost_rate,
                 minimum_history_days,
@@ -291,6 +309,7 @@ def _ending_equity_for_thresholds(
     scores: list[float | None],
     open_prices: list[float],
     close_prices: list[float],
+    market_buy_allowed: list[bool],
     initial_capital: float,
     cost_rate: float,
     minimum_history_days: int,
@@ -316,7 +335,11 @@ def _ending_equity_for_thresholds(
             continue
         if score is None:
             continue
-        if shares == 0 and score >= entry_score_threshold:
+        if (
+            shares == 0
+            and score >= entry_score_threshold
+            and market_buy_allowed[index]
+        ):
             pending_action = "buy"
         elif shares > 0 and score < exit_score_threshold:
             pending_action = "sell"
@@ -360,6 +383,7 @@ def _score_today_advice(
     signal_date: str,
     factor_scores: dict[str, float],
     factor_details: dict[str, str],
+    market_check: dict,
 ) -> dict:
     if position_quantity > 0 and score < exit_threshold:
         action, title = "sell", "评分触发卖出"
@@ -367,8 +391,11 @@ def _score_today_advice(
     elif position_quantity > 0:
         action, title = "hold", "评分未触发卖出"
         quantity = 0
-    elif score >= entry_threshold:
+    elif score >= entry_threshold and market_check["passed"]:
         action, title = "buy", "评分触发买入"
+        quantity = 0
+    elif score >= entry_threshold:
+        action, title = "wait", "大盘过滤未通过，暂停买入"
         quantity = 0
     else:
         action, title = "wait", "暂不建议开仓"
@@ -395,6 +422,7 @@ def _score_today_advice(
         }
         for key, label in factor_labels.items()
     ]
+    checks.append(market_check)
     holding_description = (
         f"当前持仓{position_quantity}股"
         if position_quantity > 0
@@ -414,6 +442,11 @@ def _score_today_advice(
         detail = (
             f"最新总分{score:.1f}/100，达到买入阈值{entry_threshold}；"
             f"{holding_description}，信号收盘确认，按策略在下一交易日开盘评估执行。"
+        )
+    elif score >= entry_threshold:
+        detail = (
+            f"个股最新总分{score:.1f}/100达到买入阈值{entry_threshold}，"
+            "但上证综指未满足市场过滤条件或指数数据不可用，按规则暂停新买入。"
         )
     else:
         detail = (

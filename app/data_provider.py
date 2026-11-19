@@ -105,6 +105,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         df["amount"] = None
     if "turnover_rate" not in df.columns:
         df["turnover_rate"] = None
+    if provider == "tencent":
+        df["volume"] = df["volume"] / 100
+        df["turnover_rate"] = df["turnover_rate"] * 100
     df = df.sort_values("trade_date")
     if "pct_change" not in df.columns:
         df["pct_change"] = df["close"].pct_change() * 100
@@ -115,6 +118,89 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         [["trade_date", "open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]]
         .reset_index(drop=True)
     )
+
+
+def fetch_market_index_bars(
+    index_code: str = "000001",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    start = start_date or settings.data_start_date
+    end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
+    tencent_symbol = _tencent_index_symbol(index_code)
+    providers = (
+        (
+            "eastmoney",
+            lambda: ak.index_zh_hist_em(
+                symbol=index_code,
+                period="daily",
+                start_date=start,
+                end_date=end,
+            ),
+        ),
+        (
+            "tencent",
+            lambda: ak.index_zh_daily_tx(
+                symbol=tencent_symbol,
+                start_date=start,
+                end_date=end,
+            ),
+        ),
+    )
+    failures = []
+    for provider, fetch in providers:
+        try:
+            frame = _normalize_market_index_bars(fetch(), provider)
+        except Exception as exc:
+            failures.append(f"{provider}: {exc}")
+            continue
+
+        frame.attrs["data_source"] = provider
+        if failures:
+            frame.attrs["data_source_warning"] = (
+                "东方财富指数接口不可用，已自动切换腾讯指数数据"
+            )
+        return frame
+
+    raise RuntimeError("大盘指数数据源均不可用：" + "；".join(failures))
+
+
+def _tencent_index_symbol(index_code: str) -> str:
+    if index_code.startswith("000"):
+        return f"sh{index_code}"
+    if index_code.startswith("399"):
+        return f"sz{index_code}"
+    raise ValueError(f"Unsupported Tencent index code: {index_code}")
+
+
+def _normalize_market_index_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
+    if raw is None or raw.empty:
+        raise ValueError("provider returned no index bars")
+    if provider == "eastmoney":
+        column_map = {"日期": "trade_date", "收盘": "close"}
+    elif provider == "tencent":
+        column_map = {"date": "trade_date"}
+    else:
+        raise ValueError(f"Unsupported index data provider: {provider}")
+
+    frame = raw.rename(columns=column_map).copy()
+    missing = {"trade_date", "close"}.difference(frame.columns)
+    if missing:
+        raise ValueError(
+            f"{provider} index response missing columns: {sorted(missing)}"
+        )
+    frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce").dt.date
+    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
+    frame = (
+        frame.dropna(subset=["trade_date", "close"])
+        .sort_values("trade_date")
+        .drop_duplicates("trade_date", keep="last")
+        .reset_index(drop=True)
+    )
+    if frame.empty:
+        raise ValueError(f"{provider} returned no valid index bars")
+    frame["pct_change"] = frame["close"].pct_change() * 100
+    return frame[["trade_date", "close", "pct_change"]]
 
 
 def fetch_stock_name(symbol: str) -> str | None:

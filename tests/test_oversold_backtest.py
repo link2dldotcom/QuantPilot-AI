@@ -22,6 +22,17 @@ def _bars(rows=60):
     )
 
 
+def _market_index_bars(bars):
+    dates = list(bars["trade_date"])
+    previous_date = (pd.Timestamp(dates[0]) - pd.Timedelta(days=1)).date()
+    return pd.DataFrame(
+        {
+            "trade_date": [previous_date, *dates],
+            "close": [100.0] * (len(dates) + 1),
+        }
+    )
+
+
 def test_kdj_uses_recursive_sma_and_fundamental_filter_bounds():
     smoothed = oversold._recursive_sma(pd.Series([9.0, 0.0, 9.0]), 3)
     assert smoothed.tolist() == pytest.approx([9.0, 6.0, 7.0])
@@ -81,8 +92,13 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     prepared.loc[59, "buy_signal"] = True
     monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
 
-    no_position = backtest_oversold_rebound(frame)
+    index_bars = _market_index_bars(frame)
+    no_position = backtest_oversold_rebound(
+        frame,
+        market_index_bars=index_bars,
+    )
     assert no_position["today_advice"]["action"] == "buy"
+    assert no_position["today_advice"]["checks"][4]["passed"] is True
     assert no_position["today_advice"]["signal_date"] == "2025-03-01"
     assert all(
         check["passed"] for check in no_position["today_advice"]["checks"][:4]
@@ -101,6 +117,16 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     )
     assert stopped_position["today_advice"]["action"] == "sell"
     assert stopped_position["today_advice"]["suggested_quantity"] == 300
+
+    prepared.loc[59, "buy_signal"] = True
+    blocked_index_bars = index_bars.copy()
+    blocked_index_bars.loc[len(blocked_index_bars) - 1, "close"] = 98
+    blocked_entry = backtest_oversold_rebound(
+        frame,
+        market_index_bars=blocked_index_bars,
+    )
+    assert blocked_entry["today_advice"]["action"] == "wait"
+    assert blocked_entry["today_advice"]["checks"][4]["passed"] is False
 
 
 def test_oversold_strategy_fills_on_next_open_and_applies_exit_costs(monkeypatch):
@@ -128,7 +154,21 @@ def test_oversold_strategy_fills_on_next_open_and_applies_exit_costs(monkeypatch
     prepared.loc[52, "touch_mid"] = True
     monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
 
-    result = backtest_oversold_rebound(frame, initial_capital=10_000)
+    index_bars = _market_index_bars(frame)
+    blocked_index_bars = index_bars.copy()
+    blocked_index_bars.loc[51, "close"] = 98
+    blocked_result = backtest_oversold_rebound(
+        frame,
+        initial_capital=10_000,
+        market_index_bars=blocked_index_bars,
+    )
+    assert blocked_result["trade_count"] == 0
+
+    result = backtest_oversold_rebound(
+        frame,
+        initial_capital=10_000,
+        market_index_bars=index_bars,
+    )
 
     assert result["trade_count"] == 1
     trade = result["trades"][0]
@@ -178,7 +218,11 @@ def test_oversold_strategy_closes_open_position_at_period_end(monkeypatch):
     prepared.loc[52, "buy_signal"] = True
     monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
 
-    result = backtest_oversold_rebound(frame, initial_capital=10_000)
+    result = backtest_oversold_rebound(
+        frame,
+        initial_capital=10_000,
+        market_index_bars=_market_index_bars(frame),
+    )
 
     assert result["trade_count"] == 1
     assert result["trades"][0]["entry_date"] == str(frame.iloc[53]["trade_date"])

@@ -94,7 +94,8 @@ def test_fetch_daily_bars_falls_back_to_tencent_when_eastmoney_fails(monkeypatch
         pd.Timestamp("2025-01-02").date(),
         pd.Timestamp("2025-01-03").date(),
     ]
-    assert result["turnover_rate"].tolist() == [0.01, 0.02]
+    assert result["volume"].tolist() == [10, 12]
+    assert result["turnover_rate"].tolist() == [1.0, 2.0]
     assert pd.isna(result.loc[0, "pct_change"])
     assert result.loc[1, "pct_change"] == pytest.approx(4.7619, abs=0.001)
     assert result.attrs["data_source"] == "tencent"
@@ -121,3 +122,72 @@ def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
 
     with pytest.raises(RuntimeError, match="eastmoney.*tencent"):
         data_provider.fetch_daily_bars("300043", "20250101", "20250131")
+
+
+def test_fetch_market_index_bars_normalizes_eastmoney_history(monkeypatch):
+    received = {}
+
+    def fake_index_history(**kwargs):
+        received.update(kwargs)
+        return pd.DataFrame(
+            {
+                "日期": ["2025-01-02", "2025-01-03"],
+                "收盘": [3200.0, 3248.0],
+            }
+        )
+
+    monkeypatch.setattr(data_provider.ak, "index_zh_hist_em", fake_index_history)
+
+    result = data_provider.fetch_market_index_bars(
+        "000001",
+        start_date="20250101",
+        end_date="20250131",
+    )
+
+    assert received == {
+        "symbol": "000001",
+        "period": "daily",
+        "start_date": "20250101",
+        "end_date": "20250131",
+    }
+    assert result["trade_date"].tolist() == [
+        pd.Timestamp("2025-01-02").date(),
+        pd.Timestamp("2025-01-03").date(),
+    ]
+    assert pd.isna(result.loc[0, "pct_change"])
+    assert result.loc[1, "pct_change"] == pytest.approx(1.5)
+    assert result.attrs["data_source"] == "eastmoney"
+
+
+def test_fetch_market_index_bars_falls_back_to_tencent(monkeypatch):
+    def fail_eastmoney(**kwargs):
+        raise RuntimeError("rate limited")
+
+    received = {}
+
+    def fake_tencent_history(**kwargs):
+        received.update(kwargs)
+        return pd.DataFrame(
+            {
+                "date": ["2025-01-02", "2025-01-03"],
+                "close": [3200.0, 3100.0],
+            }
+        )
+
+    monkeypatch.setattr(data_provider.ak, "index_zh_hist_em", fail_eastmoney)
+    monkeypatch.setattr(data_provider.ak, "index_zh_daily_tx", fake_tencent_history)
+
+    result = data_provider.fetch_market_index_bars(
+        "000001",
+        start_date="20250101",
+        end_date="20250131",
+    )
+
+    assert received == {
+        "symbol": "sh000001",
+        "start_date": "20250101",
+        "end_date": "20250131",
+    }
+    assert result["pct_change"].iloc[1] == pytest.approx(-3.125)
+    assert result.attrs["data_source"] == "tencent"
+    assert "腾讯" in result.attrs["data_source_warning"]

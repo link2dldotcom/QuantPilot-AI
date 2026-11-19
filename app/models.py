@@ -36,6 +36,19 @@ class DailyBar(Base):
     pct_change: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
+class MarketIndexBar(Base):
+    __tablename__ = "market_index_bars"
+    __table_args__ = (
+        UniqueConstraint("index_code", "trade_date", name="uq_market_index_date"),
+        Index("ix_market_index_date", "index_code", "trade_date"),
+    )
+
+    index_code: Mapped[str] = mapped_column(String(8), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    close: Mapped[float] = mapped_column(Float)
+    pct_change: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
 class SupplementalDailyFactor(Base):
     __tablename__ = "supplemental_daily_factors"
     __table_args__ = (
