@@ -40,6 +40,18 @@ type BacktestTrade = {
   exit_reason: string
 }
 
+type BacktestChartPoint = {
+  trade_date: string
+  close: number
+  mb: number | null
+  ub: number | null
+  lb: number | null
+  buy: boolean
+  sell: boolean
+  buy_price: number | null
+  sell_price: number | null
+}
+
 type BacktestResult = {
   symbol: string
   stock_name?: string | null
@@ -54,13 +66,19 @@ type BacktestResult = {
   max_drawdown_pct: number
   win_rate_pct: number | null
   profit_loss_ratio: number | null
+  sharpe_ratio?: number | null
   trade_count: number
   winning_trades: number
   losing_trades: number
   cost_per_side_pct: number
+  commission_rate_pct?: number | null
+  stamp_tax_rate_pct?: number | null
+  slippage_rate_pct?: number | null
+  fundamental_filter_applied?: boolean | null
   start_date: string
   end_date: string
   trades: BacktestTrade[]
+  chart_data?: BacktestChartPoint[] | null
 }
 
 type BacktestRecommendation = {
@@ -317,6 +335,7 @@ function App() {
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
   const [initialCapital, setInitialCapital] = useState('100000')
   const [costRate, setCostRate] = useState('0.001')
+  const [backtestStrategy, setBacktestStrategy] = useState<'score_threshold' | 'oversold_rebound'>('score_threshold')
   const [entryScoreThreshold, setEntryScoreThreshold] = useState('65')
   const [exitScoreThreshold, setExitScoreThreshold] = useState('50')
   const [newSymbol, setNewSymbol] = useState('')
@@ -464,19 +483,21 @@ function App() {
       setError('请先选择或添加一只股票')
       return
     }
-    const entryThreshold = Number(entryScoreThreshold)
-    const exitThreshold = Number(exitScoreThreshold)
-    if (!entryScoreThreshold.trim() || !Number.isInteger(entryThreshold) || entryThreshold < 0 || entryThreshold > 100) {
-      setError('买入评分阈值必须是0到100之间的整数')
-      return
-    }
-    if (!exitScoreThreshold.trim() || !Number.isInteger(exitThreshold) || exitThreshold < 0 || exitThreshold > 100) {
-      setError('卖出评分阈值必须是0到100之间的整数')
-      return
-    }
-    if (exitThreshold >= entryThreshold) {
-      setError('卖出评分阈值必须低于买入评分阈值')
-      return
+    if (backtestStrategy === 'score_threshold') {
+      const entryThreshold = Number(entryScoreThreshold)
+      const exitThreshold = Number(exitScoreThreshold)
+      if (!entryScoreThreshold.trim() || !Number.isInteger(entryThreshold) || entryThreshold < 0 || entryThreshold > 100) {
+        setError('买入评分阈值必须是0到100之间的整数')
+        return
+      }
+      if (!exitScoreThreshold.trim() || !Number.isInteger(exitThreshold) || exitThreshold < 0 || exitThreshold > 100) {
+        setError('卖出评分阈值必须是0到100之间的整数')
+        return
+      }
+      if (exitThreshold >= entryThreshold) {
+        setError('卖出评分阈值必须低于买入评分阈值')
+        return
+      }
     }
     setBusy('backtest')
     setError('')
@@ -484,6 +505,7 @@ function App() {
     try {
       const params = new URLSearchParams({
         symbol: selectedSymbol,
+        strategy: backtestStrategy,
         initial_capital: initialCapital,
         cost_rate: costRate,
         entry_score_threshold: entryScoreThreshold,
@@ -848,6 +870,7 @@ function App() {
             <BacktestView
               result={backtestResult}
               symbol={selectedSymbol}
+                      strategy={backtestStrategy}
               capital={initialCapital}
               costRate={costRate}
               entryScoreThreshold={entryScoreThreshold}
@@ -856,6 +879,10 @@ function App() {
               recommendationBusy={busy === 'backtest-recommend'}
               exportBusy={busy === 'backtest-export'}
               onCapitalChange={setInitialCapital}
+              onStrategyChange={(strategy) => {
+                setBacktestStrategy(strategy)
+                setBacktestResult(null)
+              }}
               onCostRateChange={setCostRate}
               onEntryScoreThresholdChange={setEntryScoreThreshold}
               onExitScoreThresholdChange={setExitScoreThreshold}
@@ -1182,9 +1209,10 @@ function SyncSummary({ results }: { results: SyncResult[] }) {
   )
 }
 
-function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
+function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onStrategyChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
   result: BacktestResult | null
   symbol: string
+  strategy: 'score_threshold' | 'oversold_rebound'
   capital: string
   costRate: string
   entryScoreThreshold: string
@@ -1193,6 +1221,7 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
   recommendationBusy: boolean
   exportBusy: boolean
   onCapitalChange: (value: string) => void
+  onStrategyChange: (value: 'score_threshold' | 'oversold_rebound') => void
   onCostRateChange: (value: string) => void
   onEntryScoreThresholdChange: (value: string) => void
   onExitScoreThresholdChange: (value: string) => void
@@ -1203,16 +1232,19 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
   return (
     <>
       <section className="panel backtest-controls">
-        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>回测参数</h3><p>按评分阈值执行，信号于下一交易日开盘成交。</p></div></div>
+        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>回测参数</h3><p>{strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
         <div className="control-fields">
+          <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as 'score_threshold' | 'oversold_rebound')}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option></select></label>
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
-          <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
-          <label>买入评分阈值<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
-          <label>卖出评分阈值<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
-          <button className="button button-ghost" onClick={onRecommend} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{recommendationBusy ? '寻优中…' : '推荐条件'}</button>
+          {strategy === 'score_threshold' ? <>
+            <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
+            <label>买入评分阈值<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
+            <label>卖出评分阈值<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
+            <button className="button button-ghost" onClick={onRecommend} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{recommendationBusy ? '寻优中…' : '推荐条件'}</button>
+          </> : <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span>}
           <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? '回测计算中…' : '运行回测'}</button>
         </div>
-        <div className="strategy-note"><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</div>
+        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : <><span>入场</span>布林下轨 + KDJ + MACD + 缩量 <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损 <i /> <span>基本面过滤</span>待外部数据接入</>}</div>
       </section>
 
       {result ? (
@@ -1223,7 +1255,9 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
             <BacktestStat label="最大回撤" value={`${formatNumber(result.max_drawdown_pct)}%`} detail="按每日收盘权益计算" tone="negative" />
             <BacktestStat label="胜率" value={result.win_rate_pct === null ? '—' : `${formatNumber(result.win_rate_pct)}%`} detail={`${result.winning_trades} 盈 / ${result.losing_trades} 亏`} tone="neutral" />
             <BacktestStat label="盈亏比" value={result.profit_loss_ratio === null ? '—' : `${formatNumber(result.profit_loss_ratio)} : 1`} detail={`${result.trade_count} 笔已完成交易`} tone="neutral" />
+            <BacktestStat label="夏普比率" value={result.sharpe_ratio == null ? '—' : formatNumber(result.sharpe_ratio)} detail="日收益率年化 · 无风险利率0" tone="neutral" />
           </section>
+          {result.chart_data && result.chart_data.length > 1 && <BacktestChart data={result.chart_data} />}
           <section className="content-grid backtest-grid">
             <div className="panel trade-panel">
               <PanelHeading
@@ -1241,7 +1275,7 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
                         <td>{formatNumber(trade.entry_price, 3)}</td><td>{formatNumber(trade.exit_price, 3)}</td>
                         <td className={trade.pnl >= 0 ? 'text-positive' : 'text-negative'}>{formatMoney(trade.pnl)}</td>
                         <td className={trade.return_pct >= 0 ? 'text-positive' : 'text-negative'}>{trade.return_pct >= 0 ? '+' : ''}{formatNumber(trade.return_pct)}%</td>
-                        <td><span className="reason-pill">{trade.exit_reason === 'end_of_period' ? '期末清算' : '评分离场'}</span></td>
+                        <td><span className="reason-pill">{trade.exit_reason === 'end_of_period' ? '期末清算' : trade.exit_reason === 'stop_loss' ? '破位止损' : trade.exit_reason === 'upper_band' ? '触及上轨' : trade.exit_reason === 'j_overbought' ? 'KDJ超买' : trade.exit_reason === 'mid_rejection' ? '中轨未站稳' : trade.exit_reason === 'mid_target_small_position' ? '中轨止盈' : result.strategy === 'oversold_rebound' ? '策略离场' : '评分离场'}</span></td>
                       </tr>
                     ))}
                     {result.trades.length === 0 && <tr><td colSpan={7}><EmptyState title="回测期内没有完成交易" detail="当前分数未触发入场条件，或历史数据不足以形成信号。" /></td></tr>}
@@ -1252,7 +1286,7 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
             <aside className="panel backtest-method">
               <PanelHeading title="策略规则" subtitle="本次回测使用的执行假设" />
               <div className="rule-list"><div><span className="rule-index">01</span><p><strong>入场条件</strong><small>{result.entry_rule}</small></p></div><div><span className="rule-index">02</span><p><strong>离场条件</strong><small>{result.exit_rule}</small></p></div><div><span className="rule-index">03</span><p><strong>成交方式</strong><small>信号次日开盘 · 单标的全仓</small></p></div><div><span className="rule-index">04</span><p><strong>交易成本</strong><small>买卖每边 {formatNumber(result.cost_per_side_pct, 3)}%</small></p></div></div>
-              <div className="disclaimer"><strong>结果说明</strong><p>推荐条件按当前历史区间收益择优，可能过拟合，不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。</p></div>
+              <div className="disclaimer"><strong>结果说明</strong><p>{result.strategy === 'oversold_rebound' ? '回测按日线信号次日开盘成交，采用100股整手及固定佣金、印花税、滑点；历史财报、ST及停牌标记未作为点时过滤条件，需接入对应历史数据后方可完整应用。' : '推荐条件按当前历史区间收益择优，可能过拟合，不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。'}</p></div>
             </aside>
           </section>
         </>
@@ -1260,6 +1294,37 @@ function BacktestView({ result, symbol, capital, costRate, entryScoreThreshold, 
         <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>运行一次历史回测</h3><p>选择标的并确认参数后，系统会展示收益、回撤、胜率、盈亏比和逐笔记录。</p><div className="empty-backtest-tags"><span>次日开盘成交</span><span>双边成本计入</span><span>策略规则透明</span></div></div>
       )}
     </>
+  )
+}
+
+function BacktestChart({ data }: { data: BacktestChartPoint[] }) {
+  const width = 900
+  const height = 280
+  const validValues = data.flatMap((point) => [point.close, point.mb, point.ub, point.lb, point.buy_price, point.sell_price]).filter((value): value is number => value !== null && Number.isFinite(value))
+  const min = Math.min(...validValues)
+  const max = Math.max(...validValues)
+  const range = max - min || 1
+  const x = (index: number) => 35 + index / Math.max(data.length - 1, 1) * (width - 70)
+  const y = (value: number) => 15 + (max - value) / range * (height - 45)
+  const line = (key: 'close' | 'mb' | 'ub' | 'lb') => data
+    .map((point, index) => point[key] === null ? null : `${x(index)},${y(point[key] as number)}`)
+    .filter((point): point is string => point !== null)
+    .join(' ')
+  return (
+    <section className="panel backtest-chart-panel">
+      <PanelHeading title="布林带与交易信号" subtitle={`${data[0]?.trade_date} 至 ${data[data.length - 1]?.trade_date}`} />
+      <div className="backtest-chart">
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="收盘价、布林带、买卖点回测图">
+          <polyline className="chart-band" points={line('ub')} />
+          <polyline className="chart-band" points={line('lb')} />
+          <polyline className="chart-mid" points={line('mb')} />
+          <polyline className="chart-close" points={line('close')} />
+          {data.map((point, index) => point.buy ? <circle key={`buy-${point.trade_date}-${index}`} className="chart-buy" cx={x(index)} cy={y(point.buy_price ?? point.close)} r="4" /> : null)}
+          {data.map((point, index) => point.sell ? <circle key={`sell-${point.trade_date}-${index}`} className="chart-sell" cx={x(index)} cy={y(point.sell_price ?? point.close)} r="4" /> : null)}
+        </svg>
+        <div className="chart-legend"><span><i className="legend-close" />收盘价</span><span><i className="legend-band" />布林上/下轨</span><span><i className="legend-mid" />中轨</span><span><i className="legend-buy" />买入</span><span><i className="legend-sell" />卖出</span></div>
+      </div>
+    </section>
   )
 }
 

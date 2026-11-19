@@ -44,6 +44,18 @@ class BacktestTradeOut(BaseModel):
     exit_reason: str
 
 
+class BacktestChartPointOut(BaseModel):
+    trade_date: date
+    close: float
+    mb: float | None = None
+    ub: float | None = None
+    lb: float | None = None
+    buy: bool = False
+    sell: bool = False
+    buy_price: float | None = None
+    sell_price: float | None = None
+
+
 class BacktestOut(BaseModel):
     symbol: str
     stock_name: str | None = None
@@ -58,13 +70,19 @@ class BacktestOut(BaseModel):
     max_drawdown_pct: float
     win_rate_pct: float | None
     profit_loss_ratio: float | None
+    sharpe_ratio: float | None = None
     trade_count: int
     winning_trades: int
     losing_trades: int
     cost_per_side_pct: float
+    commission_rate_pct: float | None = None
+    stamp_tax_rate_pct: float | None = None
+    slippage_rate_pct: float | None = None
+    fundamental_filter_applied: bool | None = None
     start_date: date
     end_date: date
     trades: list[BacktestTradeOut]
+    chart_data: list[BacktestChartPointOut] | None = None
 
 
 class BacktestRecommendationOut(BaseModel):

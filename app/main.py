@@ -114,6 +114,7 @@ def main_board_chinext_top_stocks(db: Session = Depends(get_db)):
 @app.get("/api/backtest", response_model=BacktestOut)
 def backtest(
     symbol: str = Query(..., pattern=r"^\d{6}$"),
+    strategy: str = Query("score_threshold", pattern="^(score_threshold|oversold_rebound)$"),
     initial_capital: float = Query(100_000, gt=0),
     cost_rate: float = Query(0.001, ge=0, le=0.1),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
@@ -128,6 +129,7 @@ def backtest(
             cost_rate,
             entry_score_threshold,
             exit_score_threshold,
+            strategy,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

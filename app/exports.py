@@ -40,10 +40,14 @@ def create_backtest_workbook(result: BacktestOut) -> BytesIO:
         ("最大回撤 (%)", result.max_drawdown_pct),
         ("胜率 (%)", result.win_rate_pct),
         ("盈亏比", result.profit_loss_ratio),
+        ("夏普比率", result.sharpe_ratio),
         ("交易笔数", result.trade_count),
         ("盈利笔数", result.winning_trades),
         ("亏损笔数", result.losing_trades),
         ("单边成本 (%)", result.cost_per_side_pct),
+        ("佣金率 (%)", result.commission_rate_pct),
+        ("印花税率 (%)", result.stamp_tax_rate_pct),
+        ("滑点率 (%)", result.slippage_rate_pct),
         ("回测开始日期", result.start_date),
         ("回测结束日期", result.end_date),
     ]
@@ -57,8 +61,18 @@ def create_backtest_workbook(result: BacktestOut) -> BytesIO:
     trades.append(
         ["开仓日", "平仓日", "买入价", "卖出价", "收益金额", "收益率 (%)", "离场原因"]
     )
+    exit_reason_labels = {
+        "end_of_period": "期末清算",
+        "stop_loss": "破位止损",
+        "upper_band": "触及上轨",
+        "j_overbought": "KDJ超买",
+        "mid_rejection": "中轨未站稳",
+        "mid_target_small_position": "中轨止盈",
+        "mid_target_partial": "中轨减仓",
+        "score_below_exit_threshold": "评分离场",
+    }
     for trade in result.trades:
-        reason = "期末清算" if trade.exit_reason == "end_of_period" else "评分离场"
+        reason = exit_reason_labels.get(trade.exit_reason, trade.exit_reason)
         trades.append(
             [
                 trade.entry_date,
@@ -93,6 +107,9 @@ def create_backtest_workbook(result: BacktestOut) -> BytesIO:
             "最大回撤 (%)",
             "胜率 (%)",
             "单边成本 (%)",
+            "佣金率 (%)",
+            "印花税率 (%)",
+            "滑点率 (%)",
         }:
             value_cell.number_format = '0.00"%"'
     for row in range(2, trades.max_row + 1):

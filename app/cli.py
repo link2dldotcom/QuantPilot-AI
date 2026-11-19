@@ -24,8 +24,13 @@ def main():
     scan = sub.add_parser("scan", help="Run factor scoring")
     scan.add_argument("--symbol")
 
-    backtest = sub.add_parser("backtest", help="Backtest the score-threshold strategy")
+    backtest = sub.add_parser("backtest", help="Backtest a configured strategy")
     backtest.add_argument("--symbol", required=True)
+    backtest.add_argument(
+        "--strategy",
+        choices=["score_threshold", "oversold_rebound"],
+        default="score_threshold",
+    )
     backtest.add_argument("--initial-capital", type=float, default=100_000)
     backtest.add_argument("--cost-rate", type=float, default=0.001)
     backtest.add_argument("--entry-score-threshold", type=int, default=ENTRY_SCORE)
@@ -62,6 +67,7 @@ def main():
                     cost_rate=args.cost_rate,
                     entry_score_threshold=args.entry_score_threshold,
                     exit_score_threshold=args.exit_score_threshold,
+                    strategy=args.strategy,
                 )
             )
 

@@ -26,6 +26,7 @@ from app.backtest import (
     backtest_bars,
     recommend_backtest_conditions,
 )
+from app.oversold_backtest import backtest_oversold_rebound
 
 
 def sync_symbol(db, symbol: str):
@@ -236,18 +237,27 @@ def backtest_symbol(
     cost_rate: float = 0.001,
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
+    strategy: str = "score_threshold",
 ):
     bars = load_bars(db, symbol)
     if bars.empty:
         raise ValueError(f"No stored daily bars for {symbol}; fetch data first")
-    result = backtest_bars(
-        bars,
-        initial_capital=initial_capital,
-        cost_rate=cost_rate,
-        minimum_history_days=settings.min_history_days,
-        entry_score_threshold=entry_score_threshold,
-        exit_score_threshold=exit_score_threshold,
-    )
+    if strategy == "oversold_rebound":
+        result = backtest_oversold_rebound(
+            bars,
+            initial_capital=initial_capital,
+        )
+    elif strategy == "score_threshold":
+        result = backtest_bars(
+            bars,
+            initial_capital=initial_capital,
+            cost_rate=cost_rate,
+            minimum_history_days=settings.min_history_days,
+            entry_score_threshold=entry_score_threshold,
+            exit_score_threshold=exit_score_threshold,
+        )
+    else:
+        raise ValueError(f"Unknown backtest strategy: {strategy}")
     stock = db.get(Stock, symbol)
     return {
         "symbol": symbol,

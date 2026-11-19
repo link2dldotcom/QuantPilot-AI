@@ -83,12 +83,14 @@ python -m app.cli fetch --symbol 300043
 python -m app.cli backtest --symbol 300043
 python -m app.cli backtest --symbol 300043 --initial-capital 100000 --cost-rate 0.001
 python -m app.cli backtest --symbol 300043 --entry-score-threshold 70 --exit-score-threshold 45
+python -m app.cli backtest --symbol 300043 --strategy oversold_rebound
 ```
 
 也可以调用 API：
 
 ```text
 GET /api/backtest?symbol=300043&initial_capital=100000&cost_rate=0.001&entry_score_threshold=70&exit_score_threshold=45
+GET /api/backtest?symbol=300043&strategy=oversold_rebound&initial_capital=100000
 GET /api/backtest/recommend?symbol=300043&initial_capital=100000&cost_rate=0.001
 ```
 
@@ -97,6 +99,14 @@ GET /api/backtest/recommend?symbol=300043&initial_capital=100000&cost_rate=0.001
 前端回测页的“推荐条件”会遍历符合约束的5050组整数阈值，以当前历史区间的最高期末权益作为推荐标准；收益相同时优先交易次数较少，其次选择买入阈值较高、卖出阈值较低的组合。推荐阈值会填入参数并显示对应回测结果。该过程使用同一段历史数据进行筛选，可能过拟合，不代表未来收益。
 
 返回胜率、盈亏比、年化收益率、最大回撤、总收益和逐笔交易明细。盈亏比按盈利交易平均收益率除以亏损交易平均亏损率的绝对值计算；没有足够的盈亏交易样本时返回 `null`。年化按每年252个交易日计算，最大回撤基于每日收盘权益。
+
+### 量价共振超跌反弹（Backtrader）
+
+前端策略下拉框或 API 的 `strategy=oversold_rebound` 可运行该策略。指标参数固定为 BOLL(20,2)、MACD(10,21,7)、KDJ(9,3,3) 与成交量均线(10,50)；KDJ 使用通达信递归 SMA。买入需同时满足下轨支撑、KDJ 深度超卖拐头、MACD 绿柱缩短及成交量低于10/50日均量，信号下一交易日开盘下单。中轨触发减仓、未放量站稳中轨离场、上轨/J超买止盈以及下轨破位/20日新低/-5%止损规则均在引擎内处理。
+
+该策略按单票可用资金买入A股100股整数手，佣金双边万分之2.5、卖出印花税千分之0.5，滑点每边0.1%；回测结果包含年化收益、回撤、胜率、盈亏比、夏普比率和布林带买卖点图。为避免前视，20日新低止损以此前20日最低价为基准；日线信号在收盘确认后按次日成交，期末未平仓在最后收盘价清算。
+
+ST、停牌、最新一期核心/扣非净利润同比增长以及PE(TTM)要求预留为 `passes_fundamental_filter` 接口。由于当前数据库不含带日期的财务/停牌/ST历史信息，接口未自动应用到该回测；`fundamental_filter_applied` 会明确返回 `false`。请接入点时数据并在选股前调用过滤器，不能用当前财务值回填历史样本。
 
 该回测只对已有历史日线和当前规则评分作验证，不代表未来表现。当前未模拟涨跌停无法成交、停牌、整手约束、逐笔滑点和动态费率；默认成本仅为统一比例假设。至少需要配置要求的历史天数，建议使用更长历史并检查逐笔交易。
 

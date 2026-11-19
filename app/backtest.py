@@ -155,6 +155,13 @@ def backtest_bars(
 
     equity = pd.Series(equity_curve, dtype=float)
     drawdown_pct = (equity / equity.cummax() - 1) * 100
+    daily_returns = equity.pct_change().dropna()
+    daily_volatility = float(daily_returns.std(ddof=1))
+    sharpe_ratio = (
+        float(daily_returns.mean() / daily_volatility * math.sqrt(TRADING_DAYS_PER_YEAR))
+        if len(daily_returns) > 1 and daily_volatility > 0
+        else None
+    )
     periods = len(data) - 1
     annualized_return = (
         ((cash / initial_capital) ** (TRADING_DAYS_PER_YEAR / periods) - 1) * 100
@@ -172,6 +179,9 @@ def backtest_bars(
         "total_return_pct": round((cash / initial_capital - 1) * 100, 4),
         "annualized_return_pct": round(annualized_return, 4),
         "max_drawdown_pct": round(float(drawdown_pct.min()), 4),
+        "sharpe_ratio": (
+            None if sharpe_ratio is None else round(sharpe_ratio, 4)
+        ),
         "win_rate_pct": None if win_rate is None else round(win_rate, 4),
         "profit_loss_ratio": (
             None if profit_loss_ratio is None else round(profit_loss_ratio, 4)
