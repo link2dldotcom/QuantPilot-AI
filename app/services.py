@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import logging
 from app.data_provider import (
     fetch_active_sectors,
     fetch_daily_bars,
@@ -31,6 +32,9 @@ from app.backtest import (
     recommend_backtest_conditions,
 )
 from app.oversold_backtest import backtest_oversold_rebound
+
+
+logger = logging.getLogger(__name__)
 
 
 def sync_symbol(db, symbol: str, end_date: str | None = None):
@@ -255,6 +259,94 @@ def scan_universe(db, symbol: str | None = None):
         key=lambda x: x.get("total_score", -1),
         reverse=True,
     )
+
+
+def screen_strategy_pool(
+    db,
+    strategy: str = "oversold_rebound",
+    entry_score_threshold: int = ENTRY_SCORE,
+    exit_score_threshold: int = EXIT_SCORE,
+):
+    if strategy not in {"score_threshold", "oversold_rebound"}:
+        raise ValueError(f"Unknown strategy: {strategy}")
+    if strategy == "score_threshold":
+        if not 0 <= entry_score_threshold <= 100:
+            raise ValueError("entry_score_threshold must be between 0 and 100")
+        if not 0 <= exit_score_threshold <= 100:
+            raise ValueError("exit_score_threshold must be between 0 and 100")
+        if exit_score_threshold >= entry_score_threshold:
+            raise ValueError(
+                "exit_score_threshold must be less than entry_score_threshold"
+            )
+
+    stocks = get_stocks(db)
+    rows = []
+    for stock in stocks:
+        row = {
+            "symbol": stock.symbol,
+            "name": stock.name,
+            "group": stock.group,
+            "position_quantity": stock.quantity,
+            "status": "ok",
+        }
+        try:
+            result = backtest_symbol(
+                db,
+                stock.symbol,
+                entry_score_threshold=entry_score_threshold,
+                exit_score_threshold=exit_score_threshold,
+                strategy=strategy,
+            )
+            advice = result.get("today_advice")
+            chart_data = result.get("chart_data") or []
+            if advice is None or not chart_data:
+                raise ValueError("策略未能生成最新交易日操作参考")
+            row.update(
+                {
+                    "trade_date": advice["signal_date"],
+                    "close": chart_data[-1]["close"],
+                    "action": advice["action"],
+                    "title": advice["title"],
+                    "detail": advice["detail"],
+                    "suggested_quantity": advice["suggested_quantity"],
+                    "score": advice.get("score"),
+                }
+            )
+        except ValueError as exc:
+            message = str(exc)
+            row.update(
+                {
+                    "status": (
+                        "insufficient_data"
+                        if "history" in message.lower()
+                        or "stored daily bars" in message.lower()
+                        else "error"
+                    ),
+                    "message": message,
+                }
+            )
+        except Exception as exc:
+            logger.exception("Strategy pool screening failed for %s", stock.symbol)
+            row.update({"status": "error", "message": str(exc)})
+        rows.append(row)
+
+    action_counts = {
+        action: sum(
+            1 for row in rows
+            if row["status"] == "ok" and row.get("action") == action
+        )
+        for action in ("buy", "sell", "reduce", "wait", "hold")
+    }
+    return {
+        "strategy": strategy,
+        "entry_score_threshold": entry_score_threshold,
+        "exit_score_threshold": exit_score_threshold,
+        "total_count": len(stocks),
+        "screened_count": sum(row["status"] == "ok" for row in rows),
+        "unavailable_count": sum(row["status"] != "ok" for row in rows),
+        "action_counts": action_counts,
+        "stocks": rows,
+    }
 
 
 def backtest_symbol(

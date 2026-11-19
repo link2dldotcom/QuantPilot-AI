@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound'
-type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
+type BusyAction = 'scan' | 'sync' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -109,6 +109,33 @@ type BacktestRecommendation = {
   tested_combinations: number
   estimated_total_return_pct: number
   backtest: BacktestResult
+}
+
+type StrategyPoolStock = {
+  symbol: string
+  name: string | null
+  group: string
+  position_quantity: number
+  status: string
+  trade_date?: string
+  close?: number
+  action?: string
+  title?: string
+  detail?: string
+  suggested_quantity?: number
+  score?: number | null
+  message?: string
+}
+
+type StrategyPoolResult = {
+  strategy: BacktestStrategy
+  entry_score_threshold: number
+  exit_score_threshold: number
+  total_count: number
+  screened_count: number
+  unavailable_count: number
+  action_counts: Record<string, number>
+  stocks: StrategyPoolStock[]
 }
 
 type SyncResult = {
@@ -351,6 +378,17 @@ function signalLabel(signal: string | undefined): string {
   return signal ? signalLabels[signal] ?? signal : '—'
 }
 
+function adviceActionLabel(action: string | undefined): string {
+  const labels: Record<string, string> = {
+    buy: '买入',
+    sell: '卖出',
+    reduce: '减仓',
+    wait: '观望',
+    hold: '持有',
+  }
+  return action ? labels[action] ?? action : '—'
+}
+
 function Icon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     grid: 'M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z',
@@ -374,6 +412,10 @@ function App() {
   const [view, setView] = useState<View>('overview')
   const [stocks, setStocks] = useState<Stock[]>([])
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
+  const [strategyPoolResult, setStrategyPoolResult] = useState<StrategyPoolResult | null>(null)
+  const [poolStrategy, setPoolStrategy] = useState<BacktestStrategy>('oversold_rebound')
+  const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState('65')
+  const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState('50')
   const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
   const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(loadBoardRankingResult)
   const closedDailySyncs = useRef(new Map<string, { window: string; result: SyncResult }>())
@@ -466,6 +508,93 @@ function App() {
       setNotice('扫描结果已更新')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '扫描失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runStrategyPool() {
+    if (stocks.length === 0) {
+      setError('当前没有启用的管理股票，请先添加股票')
+      return
+    }
+    const entryThreshold = Number(poolEntryScoreThreshold)
+    const exitThreshold = Number(poolExitScoreThreshold)
+    if (poolStrategy === 'score_threshold') {
+      if (!poolEntryScoreThreshold.trim() || !Number.isInteger(entryThreshold) || entryThreshold < 0 || entryThreshold > 100) {
+        setError('买入评分阈值必须是0到100之间的整数')
+        return
+      }
+      if (!poolExitScoreThreshold.trim() || !Number.isInteger(exitThreshold) || exitThreshold < 0 || exitThreshold > 100) {
+        setError('卖出评分阈值必须是0到100之间的整数')
+        return
+      }
+      if (exitThreshold >= entryThreshold) {
+        setError('卖出评分阈值必须低于买入评分阈值')
+        return
+      }
+    }
+
+    setBusy('strategy-pool')
+    setError('')
+    setNotice('')
+    try {
+      const syncWindow = closedDailyEndDateKey()
+      const poolAlreadySynced = stocks.every((stock) => {
+        const cached = closedDailySyncs.current.get(stock.symbol)
+        return cached?.window === syncWindow
+          && cached.result.status !== 'error'
+          && cached.result.status !== 'no_data'
+          && cached.result.market_index_sync?.status !== 'error'
+          && Boolean(cached.result.latest_date)
+      })
+      let syncWarning = ''
+      if (!poolAlreadySynced) {
+        const syncResults = await request<SyncResult[]>(
+          `/api/data/sync?${new URLSearchParams({ closed_daily_bars_only: 'true' })}`,
+          { method: 'POST' },
+        )
+        setSyncResults(syncResults)
+        for (const syncResult of syncResults) {
+          if (
+            syncResult.status !== 'error'
+            && syncResult.status !== 'no_data'
+            && syncResult.market_index_sync?.status !== 'error'
+            && syncResult.latest_date
+          ) {
+            closedDailySyncs.current.set(syncResult.symbol, {
+              window: syncResult.requested_end_date ?? syncWindow,
+              result: syncResult,
+            })
+          }
+        }
+        const failedSyncs = syncResults.filter((syncResult) =>
+          syncResult.status === 'error'
+          || syncResult.status === 'no_data'
+          || syncResult.market_index_sync?.status === 'error',
+        )
+        if (failedSyncs.length > 0) {
+          syncWarning = `；${failedSyncs.length}只股票或大盘行情同步异常，结果日期请重点核对`
+        }
+      }
+
+      const params = new URLSearchParams({
+        strategy: poolStrategy,
+        entry_score_threshold: String(entryThreshold),
+        exit_score_threshold: String(exitThreshold),
+      })
+      const result = await request<StrategyPoolResult>(`/api/strategy-pool?${params}`)
+      setStrategyPoolResult(result)
+      const counts = result.action_counts
+      setNotice(
+        `股票池筛选完成：共 ${result.total_count} 只，有效分析 ${result.screened_count} 只；`
+        + `买入 ${counts.buy ?? 0}、卖出 ${counts.sell ?? 0}、减仓 ${counts.reduce ?? 0}、`
+        + `观望/持有 ${(counts.wait ?? 0) + (counts.hold ?? 0)}`
+        + (result.unavailable_count > 0 ? `，${result.unavailable_count} 只数据不足或分析失败` : '')
+        + syncWarning,
+      )
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '股票池策略筛选失败')
     } finally {
       setBusy(null)
     }
@@ -842,6 +971,7 @@ function App() {
   const navItems: { id: View; label: string; icon: string }[] = [
     { id: 'overview', label: '总览', icon: 'grid' },
     { id: 'scan', label: '策略扫描', icon: 'scan' },
+    { id: 'strategy-pool', label: '股票池筛选', icon: 'chart' },
     { id: 'active-sectors', label: '活跃板块', icon: 'chart' },
     { id: 'board-stocks', label: '高分选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
@@ -851,6 +981,7 @@ function App() {
   const pageTitles: Record<View, { eyebrow: string; title: string; description: string }> = {
     overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
+    'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，集中查看最新日线操作信号。' },
     'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
     'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
@@ -993,6 +1124,25 @@ function App() {
               </section>
               <SyncSummary results={syncResults} />
             </>
+          )}
+
+          {view === 'strategy-pool' && (
+            <StrategyPoolView
+              result={strategyPoolResult}
+              strategy={poolStrategy}
+              entryScoreThreshold={poolEntryScoreThreshold}
+              exitScoreThreshold={poolExitScoreThreshold}
+              managedStockCount={stocks.length}
+              busy={busy === 'strategy-pool'}
+              onStrategyChange={(strategy) => {
+                setPoolStrategy(strategy)
+                setStrategyPoolResult(null)
+              }}
+              onEntryScoreThresholdChange={setPoolEntryScoreThreshold}
+              onExitScoreThresholdChange={setPoolExitScoreThreshold}
+              onRun={() => void runStrategyPool()}
+              onSelectStock={setSelectedSymbol}
+            />
           )}
 
           {view === 'active-sectors' && (
@@ -1291,6 +1441,82 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
       </div>
       {expanded && results.length > 0 && <div className="table-footnote">点击一行查看因子详情 · 扫描未自动触发，请使用右上方刷新按钮</div>}
     </section>
+  )
+}
+
+function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThreshold, managedStockCount, busy, onStrategyChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRun, onSelectStock }: {
+  result: StrategyPoolResult | null
+  strategy: BacktestStrategy
+  entryScoreThreshold: string
+  exitScoreThreshold: string
+  managedStockCount: number
+  busy: boolean
+  onStrategyChange: (value: BacktestStrategy) => void
+  onEntryScoreThresholdChange: (value: string) => void
+  onExitScoreThresholdChange: (value: string) => void
+  onRun: () => void
+  onSelectStock: (symbol: string) => void
+}) {
+  const [actionFilter, setActionFilter] = useState('all')
+  const filteredStocks = (result?.stocks ?? []).filter((stock) =>
+    actionFilter === 'all' || stock.action === actionFilter,
+  )
+
+  return (
+    <>
+      <section className="toolbar-panel strategy-pool-toolbar">
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>优先同步全部股票最新已收盘日线和上证综指；同一交易日已有成功同步结果时直接复用。</p></div></div>
+        <div className="strategy-pool-controls">
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
+          {strategy === 'score_threshold' && (
+            <div className="pool-thresholds">
+              <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
+              <label>卖出分&lt;<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
+            </div>
+          )}
+          <button className="button button-primary" onClick={onRun} disabled={busy || managedStockCount === 0}><Icon name="scan" />{busy ? '同步并筛选中…' : '同步并筛选'}</button>
+        </div>
+      </section>
+
+      {result ? (
+        <>
+          <section className="stats-grid">
+            <StatCard label="管理股票" value={String(result.total_count)} detail="当前启用的自选股与持仓股" icon="stocks" tone="blue" />
+            <StatCard label="有效分析" value={String(result.screened_count)} detail={`数据不足或失败 ${result.unavailable_count} 只`} icon="sync" tone="violet" />
+            <StatCard label="买入 / 卖出" value={`${result.action_counts.buy ?? 0} / ${result.action_counts.sell ?? 0}`} detail={`减仓 ${result.action_counts.reduce ?? 0} 只`} icon="chart" tone="green" />
+            <StatCard label="观望 / 持有" value={`${result.action_counts.wait ?? 0} / ${result.action_counts.hold ?? 0}`} detail="按策略最新收盘信号统计" icon="scan" tone="amber" />
+          </section>
+          <section className="panel strategy-pool-panel">
+            <PanelHeading
+              title="股票池策略信号"
+              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : '多因子评分'} · 逐只按最新日线生成操作建议`}
+              action={<label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label>}
+            />
+            <div className="table-scroll">
+              <table className="data-table strategy-pool-table">
+                <thead><tr><th>股票</th><th>分组</th><th>信号日期 / 收盘</th><th>策略操作</th><th>持仓 / 建议数量</th><th>信号依据</th></tr></thead>
+                <tbody>
+                  {filteredStocks.map((stock) => (
+                    <tr key={stock.symbol}>
+                      <td><button className="stock-link" onClick={() => onSelectStock(stock.symbol)}><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></button></td>
+                      <td><span className="group-pill">{stock.group === 'holding' ? '持仓' : '自选'}</span></td>
+                      <td>{stock.status === 'ok' ? <><span className="date-cell">{stock.trade_date}</span><small className="pool-close">收盘 {formatNumber(stock.close, 2)}</small></> : '—'}</td>
+                      <td>{stock.status === 'ok' ? <span className={`pool-action action-${stock.action ?? 'wait'}`}>{adviceActionLabel(stock.action)}</span> : <span className={`pool-status ${stock.status}`}>{stock.status === 'insufficient_data' ? '数据不足' : '分析失败'}</span>}</td>
+                      <td>{stock.status === 'ok' ? `${formatNumber(stock.position_quantity, 0)} / ${formatNumber(stock.suggested_quantity, 0)} 股` : '—'}</td>
+                      <td className="pool-reason">{stock.status === 'ok' ? <><strong>{stock.title}</strong><span>{stock.detail}</span></> : stock.message ?? '未能生成策略建议'}</td>
+                    </tr>
+                  ))}
+                  {filteredStocks.length === 0 && <tr><td colSpan={6}><EmptyState title={result.stocks.length === 0 ? '当前没有启用的管理股票' : '没有符合当前信号筛选的股票'} detail={result.stocks.length === 0 ? '请先在股票管理中添加股票。' : '可切换信号类型，或重新运行策略筛选。'} /></td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footnote">信号基于最新已收盘日线；同步异常时请核对各股票信号日期。买入按下一交易日执行假设，结果仅作研究参考。</div>
+          </section>
+        </>
+      ) : (
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="scan" /></div><h3>将买卖策略应用到当前管理的股票</h3><p>运行后逐只展示最新买入、卖出、减仓或观望建议。尚未缓存足够日线的股票会单独标记，不会影响其他股票的结果。</p></div>
+      )}
+    </>
   )
 }
 

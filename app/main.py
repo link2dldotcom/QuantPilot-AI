@@ -27,6 +27,7 @@ from app.services import (
     sync_market_index,
     backtest_symbol,
     recommend_backtest_symbol,
+    screen_strategy_pool,
 )
 
 
@@ -114,6 +115,27 @@ def sync_data(
 @app.get("/api/scan")
 def scan(symbol: str | None = None, db: Session = Depends(get_db)):
     return scan_universe(db, symbol)
+
+
+@app.get("/api/strategy-pool")
+def strategy_pool(
+    strategy: str = Query(
+        "oversold_rebound",
+        pattern="^(score_threshold|oversold_rebound)$",
+    ),
+    entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
+    exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),
+    db: Session = Depends(get_db),
+):
+    try:
+        return screen_strategy_pool(
+            db,
+            strategy=strategy,
+            entry_score_threshold=entry_score_threshold,
+            exit_score_threshold=exit_score_threshold,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/active-sector-top-stocks")
