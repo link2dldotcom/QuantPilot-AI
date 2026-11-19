@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from app.config import settings
+from app.data_provider import latest_completed_daily_end_date
 from app.db import init_db, get_db
 from app.models import Stock
 from app.schemas import (
@@ -67,14 +68,19 @@ def disable_stock(symbol: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/data/sync")
-def sync_data(symbol: str | None = None, db: Session = Depends(get_db)):
+def sync_data(
+    symbol: str | None = None,
+    closed_daily_bars_only: bool = False,
+    db: Session = Depends(get_db),
+):
     stocks = get_stocks(db, symbol)
     if not stocks:
         raise HTTPException(status_code=404, detail="No enabled stocks found")
     results = []
+    end_date = latest_completed_daily_end_date() if closed_daily_bars_only else None
     for stock in stocks:
         try:
-            results.append(sync_symbol(db, stock.symbol))
+            results.append(sync_symbol(db, stock.symbol, end_date=end_date))
         except Exception as exc:
             results.append({"symbol": stock.symbol, "status": "error", "message": str(exc)})
     return results

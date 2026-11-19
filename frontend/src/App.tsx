@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import './App.css'
 
 type View = 'overview' | 'scan' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
-type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'save-stock' | 'delete-stock' | null
+type BacktestStrategy = 'score_threshold' | 'oversold_rebound'
+type BusyAction = 'scan' | 'sync' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -52,6 +53,26 @@ type BacktestChartPoint = {
   sell_price: number | null
 }
 
+type AdviceCheck = {
+  name: string
+  passed: boolean | null
+  description: string
+}
+
+type TodayAdvice = {
+  action: string
+  title: string
+  detail: string
+  checks: AdviceCheck[]
+  signal_date: string
+  position_quantity: number
+  suggested_quantity: number
+  score?: number | null
+  entry_threshold?: number | null
+  exit_threshold?: number | null
+  execution: string
+}
+
 type BacktestResult = {
   symbol: string
   stock_name?: string | null
@@ -79,6 +100,7 @@ type BacktestResult = {
   end_date: string
   trades: BacktestTrade[]
   chart_data?: BacktestChartPoint[] | null
+  today_advice?: TodayAdvice | null
 }
 
 type BacktestRecommendation = {
@@ -333,9 +355,11 @@ function App() {
   const [notice, setNotice] = useState('')
   const [syncResults, setSyncResults] = useState<SyncResult[]>([])
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
+  const [overviewAnalysis, setOverviewAnalysis] = useState<BacktestResult | null>(null)
+  const [overviewStrategy, setOverviewStrategy] = useState<BacktestStrategy>('oversold_rebound')
   const [initialCapital, setInitialCapital] = useState('100000')
   const [costRate, setCostRate] = useState('0.001')
-  const [backtestStrategy, setBacktestStrategy] = useState<'score_threshold' | 'oversold_rebound'>('score_threshold')
+  const [backtestStrategy, setBacktestStrategy] = useState<BacktestStrategy>('score_threshold')
   const [entryScoreThreshold, setEntryScoreThreshold] = useState('65')
   const [exitScoreThreshold, setExitScoreThreshold] = useState('50')
   const [newSymbol, setNewSymbol] = useState('')
@@ -516,6 +540,47 @@ function App() {
     } catch (cause) {
       setBacktestResult(null)
       setError(cause instanceof Error ? cause.message : '回测失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function analyzeOverviewStrategy() {
+    if (!selectedSymbol) {
+      setError('请先选择或添加一只股票')
+      return
+    }
+    setBusy('overview-analysis')
+    setError('')
+    setNotice('')
+    setOverviewAnalysis(null)
+    try {
+      const syncParams = new URLSearchParams({
+        symbol: selectedSymbol,
+        closed_daily_bars_only: 'true',
+      })
+      const syncResults = await request<SyncResult[]>(`/api/data/sync?${syncParams}`, { method: 'POST' })
+      const syncResult = syncResults.find((item) => item.symbol === selectedSymbol)
+      if (!syncResult || syncResult.status === 'error' || syncResult.status === 'no_data' || !syncResult.latest_date) {
+        throw new Error(syncResult?.message ?? '未能获取最新已收盘日线，无法生成今日操作参考')
+      }
+      setSyncResults(syncResults)
+
+      const params = new URLSearchParams({
+        symbol: selectedSymbol,
+        strategy: overviewStrategy,
+        initial_capital: initialCapital,
+        cost_rate: costRate,
+        entry_score_threshold: entryScoreThreshold,
+        exit_score_threshold: exitScoreThreshold,
+      })
+      const result = await request<BacktestResult>(`/api/backtest?${params}`)
+      setOverviewAnalysis(result)
+      const signalCount = result.chart_data?.filter((point) => point.buy || point.sell).length ?? 0
+      const adviceTitle = result.today_advice?.title
+      setNotice(`分析完成：行情已更新至${syncResult.latest_date}，${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '策略分析失败')
     } finally {
       setBusy(null)
     }
@@ -827,6 +892,17 @@ function App() {
                 <StatCard label="当前最高评分" value={topScan ? formatNumber(topScan.total_score) : '—'} detail={topScan ? `${topScan.symbol} · ${topScan.name ?? '未命名'}` : '运行扫描后显示'} icon="chart" tone="violet" />
                 <StatCard label="接口状态" value={apiOnline ? '在线' : apiOnline === false ? '离线' : '…'} detail={apiOnline ? '后端连接正常' : '检查 FastAPI 服务'} icon="sync" tone={apiOnline ? 'green' : 'amber'} />
               </section>
+
+              <OverviewStrategyAnalysis
+                symbol={selectedSymbol}
+                stockName={selectedStock?.name ?? null}
+                strategy={overviewStrategy}
+                result={overviewAnalysis?.symbol === selectedSymbol && overviewAnalysis.strategy === overviewStrategy ? overviewAnalysis : null}
+                busy={busy === 'overview-analysis'}
+                disabled={busy !== null || !selectedSymbol}
+                onStrategyChange={setOverviewStrategy}
+                onAnalyze={() => void analyzeOverviewStrategy()}
+              />
 
               <section className="content-grid">
                 <ScanTable results={scanResults.slice(0, 20)} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} />
@@ -1209,6 +1285,86 @@ function SyncSummary({ results }: { results: SyncResult[] }) {
   )
 }
 
+function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, busy, disabled, onStrategyChange, onAnalyze }: {
+  symbol: string
+  stockName: string | null
+  strategy: BacktestStrategy
+  result: BacktestResult | null
+  busy: boolean
+  disabled: boolean
+  onStrategyChange: (value: BacktestStrategy) => void
+  onAnalyze: () => void
+}) {
+  const data = result?.chart_data ?? []
+  const recentWindow = data.slice(-120)
+  const recentSignals = recentWindow.filter((point) => point.buy || point.sell).slice(-10).reverse()
+  return (
+    <>
+      <section className="panel overview-analysis-controls">
+        <div className="panel-heading">
+          <div><h3>近期买卖点分析</h3><p>{symbol ? `${symbol} · ${stockName ?? '未命名'}` : '请先选择股票'}</p></div>
+          <div className="overview-analysis-actions">
+            <label>分析策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
+            <button className="button button-primary" onClick={onAnalyze} disabled={disabled}><Icon name="chart" />{busy ? '更新行情并分析中…' : '分析买卖点'}</button>
+          </div>
+        </div>
+      </section>
+      {result && data.length > 1 ? (
+        <>
+          {result.today_advice && <TodayAdviceCard advice={result.today_advice} />}
+          <BacktestChart data={recentWindow} title="近期价格与买卖点（最多120个交易日）" />
+          <section className="panel overview-signal-list">
+            <PanelHeading title="最近实际成交信号" subtitle={`展示最近 ${recentSignals.length} 个买卖点 · 成交日 ${result.start_date} 至 ${result.end_date}`} />
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>成交日期</th><th>方向</th><th>成交价</th></tr></thead>
+                <tbody>
+                  {recentSignals.map((point) => (
+                    <tr key={`${point.trade_date}-${point.buy ? 'buy' : 'sell'}`}>
+                      <td className="date-cell">{point.trade_date}</td>
+                      <td className={point.buy ? 'text-positive' : 'text-negative'}>{point.buy ? '买入' : '卖出'}</td>
+                      <td>{formatNumber(point.buy ? point.buy_price ?? point.close : point.sell_price ?? point.close, 4)}</td>
+                    </tr>
+                  ))}
+                  {recentSignals.length === 0 && <tr><td colSpan={3}><EmptyState title="近期没有买卖信号" detail="当前历史数据中未出现所选策略的实际成交点。" /></td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : (
+        <div className="overview-analysis-empty"><p>选择分析策略后点击“分析买卖点”，查看该股票近期的实际成交位置。</p></div>
+      )}
+    </>
+  )
+}
+
+function TodayAdviceCard({ advice }: { advice: TodayAdvice }) {
+  return (
+    <section className={`today-advice action-${advice.action}`}>
+      <div className="today-advice-heading"><span>今日操作参考</span><strong>{advice.title}</strong></div>
+      <p>{advice.detail}</p>
+      {advice.checks.length > 0 && (
+        <div className="today-advice-checks">
+          {advice.checks.map((check) => (
+            <div className={`advice-check ${check.passed === true ? 'passed' : check.passed === false ? 'failed' : 'informational'}`} key={check.name}>
+              <strong>{check.name}<i>{check.passed === true ? '满足' : check.passed === false ? '未满足' : '说明'}</i></strong>
+              <span>{check.description}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="today-advice-meta">
+        <span>信号日期：{advice.signal_date}（最新已保存日线）</span>
+        <span>建议时机：{advice.execution}</span>
+        {advice.position_quantity > 0 && <span>当前持仓：{advice.position_quantity} 股</span>}
+        {advice.suggested_quantity > 0 && <span>策略建议数量：{advice.suggested_quantity} 股</span>}
+      </div>
+      <small>这是规则策略基于日线数据生成的研究参考，不是实时信号或个性化投资建议；执行前请核对行情、持仓及风险。</small>
+    </section>
+  )
+}
+
 function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onStrategyChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
   result: BacktestResult | null
   symbol: string
@@ -1221,7 +1377,7 @@ function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreT
   recommendationBusy: boolean
   exportBusy: boolean
   onCapitalChange: (value: string) => void
-  onStrategyChange: (value: 'score_threshold' | 'oversold_rebound') => void
+  onStrategyChange: (value: BacktestStrategy) => void
   onCostRateChange: (value: string) => void
   onEntryScoreThresholdChange: (value: string) => void
   onExitScoreThresholdChange: (value: string) => void
@@ -1297,7 +1453,7 @@ function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreT
   )
 }
 
-function BacktestChart({ data }: { data: BacktestChartPoint[] }) {
+function BacktestChart({ data, title = '布林带与交易信号' }: { data: BacktestChartPoint[]; title?: string }) {
   const width = 900
   const height = 280
   const validValues = data.flatMap((point) => [point.close, point.mb, point.ub, point.lb, point.buy_price, point.sell_price]).filter((value): value is number => value !== null && Number.isFinite(value))
@@ -1312,17 +1468,17 @@ function BacktestChart({ data }: { data: BacktestChartPoint[] }) {
     .join(' ')
   return (
     <section className="panel backtest-chart-panel">
-      <PanelHeading title="布林带与交易信号" subtitle={`${data[0]?.trade_date} 至 ${data[data.length - 1]?.trade_date}`} />
+      <PanelHeading title={title} subtitle={`${data[0]?.trade_date} 至 ${data[data.length - 1]?.trade_date}`} />
       <div className="backtest-chart">
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="收盘价、布林带、买卖点回测图">
-          <polyline className="chart-band" points={line('ub')} />
-          <polyline className="chart-band" points={line('lb')} />
-          <polyline className="chart-mid" points={line('mb')} />
+          {data.some((point) => point.ub !== null) && <polyline className="chart-band" points={line('ub')} />}
+          {data.some((point) => point.lb !== null) && <polyline className="chart-band" points={line('lb')} />}
+          {data.some((point) => point.mb !== null) && <polyline className="chart-mid" points={line('mb')} />}
           <polyline className="chart-close" points={line('close')} />
           {data.map((point, index) => point.buy ? <circle key={`buy-${point.trade_date}-${index}`} className="chart-buy" cx={x(index)} cy={y(point.buy_price ?? point.close)} r="4" /> : null)}
           {data.map((point, index) => point.sell ? <circle key={`sell-${point.trade_date}-${index}`} className="chart-sell" cx={x(index)} cy={y(point.sell_price ?? point.close)} r="4" /> : null)}
         </svg>
-        <div className="chart-legend"><span><i className="legend-close" />收盘价</span><span><i className="legend-band" />布林上/下轨</span><span><i className="legend-mid" />中轨</span><span><i className="legend-buy" />买入</span><span><i className="legend-sell" />卖出</span></div>
+        <div className="chart-legend"><span><i className="legend-close" />收盘价</span>{data.some((point) => point.mb !== null) && <><span><i className="legend-band" />布林上/下轨</span><span><i className="legend-mid" />中轨</span></>}<span><i className="legend-buy" />买入成交</span><span><i className="legend-sell" />卖出成交</span></div>
       </div>
     </section>
   )

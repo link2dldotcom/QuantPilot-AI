@@ -2,7 +2,11 @@ import pandas as pd
 import pytest
 
 import app.backtest as backtest_module
-from app.backtest import backtest_bars, recommend_backtest_conditions
+from app.backtest import (
+    _score_today_advice,
+    backtest_bars,
+    recommend_backtest_conditions,
+)
 
 
 def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
@@ -37,6 +41,10 @@ def test_backtest_executes_next_open_and_reports_trade_metrics(monkeypatch):
     assert result["trades"][0]["entry_date"] == str(frame.iloc[60]["trade_date"])
     assert result["trades"][0]["exit_date"] == str(frame.iloc[61]["trade_date"])
     assert result["trades"][0]["exit_price"] == 110
+    entry_point = next(point for point in result["chart_data"] if point["buy"])
+    exit_point = next(point for point in result["chart_data"] if point["sell"])
+    assert entry_point["buy_price"] == result["trades"][0]["entry_price"]
+    assert exit_point["sell_price"] == result["trades"][0]["exit_price"]
     assert result["trades"][1]["exit_price"] == 90
     assert result["win_rate_pct"] == 50
     assert result["profit_loss_ratio"] > 0
@@ -122,3 +130,31 @@ def test_recommends_thresholds_with_highest_historical_return(monkeypatch):
         exit_score_threshold=recommendation["exit_score_threshold"],
     )
     assert result["total_return_pct"] == recommendation["estimated_total_return_pct"]
+
+
+def test_score_strategy_today_advice_considers_managed_position():
+    factor_names = (
+        "trend",
+        "volume_price",
+        "turnover",
+        "momentum",
+        "risk",
+        "chip_concentration",
+        "main_fund_flow",
+    )
+    factor_scores = {name: 10.0 for name in factor_names}
+    factor_details = {name: f"{name} details" for name in factor_names}
+    entry = _score_today_advice(
+        70, 65, 50, 0, "2025-01-01", factor_scores, factor_details
+    )
+    assert entry["action"] == "buy"
+    assert "最新总分70.0/100" in entry["detail"]
+    assert len(entry["checks"]) == 7
+    assert entry["checks"][0]["description"] == "贡献10.0分；trend details"
+    assert entry["signal_date"] == "2025-01-01"
+
+    exit_signal = _score_today_advice(
+        40, 65, 50, 300, "2025-01-01", factor_scores, factor_details
+    )
+    assert exit_signal["action"] == "sell"
+    assert exit_signal["suggested_quantity"] == 300

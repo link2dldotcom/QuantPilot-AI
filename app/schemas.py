@@ -56,6 +56,26 @@ class BacktestChartPointOut(BaseModel):
     sell_price: float | None = None
 
 
+class AdviceCheckOut(BaseModel):
+    name: str
+    passed: bool | None = None
+    description: str
+
+
+class TodayAdviceOut(BaseModel):
+    action: str
+    title: str
+    detail: str
+    checks: list[AdviceCheckOut] = Field(default_factory=list)
+    signal_date: date
+    position_quantity: int
+    suggested_quantity: int
+    score: float | None = None
+    entry_threshold: int | None = None
+    exit_threshold: int | None = None
+    execution: str
+
+
 class BacktestOut(BaseModel):
     symbol: str
     stock_name: str | None = None
@@ -83,6 +103,7 @@ class BacktestOut(BaseModel):
     end_date: date
     trades: list[BacktestTradeOut]
     chart_data: list[BacktestChartPointOut] | None = None
+    today_advice: TodayAdviceOut | None = None
 
 
 class BacktestRecommendationOut(BaseModel):

@@ -29,7 +29,7 @@ from app.backtest import (
 from app.oversold_backtest import backtest_oversold_rebound
 
 
-def sync_symbol(db, symbol: str):
+def sync_symbol(db, symbol: str, end_date: str | None = None):
     stock = db.get(Stock, symbol)
     name = stock.name if stock else None
     warnings = []
@@ -42,7 +42,7 @@ def sync_symbol(db, symbol: str):
             stock.name = name
             db.commit()
 
-    frame = fetch_daily_bars(symbol)
+    frame = fetch_daily_bars(symbol, end_date=end_date)
     if frame.empty:
         return {
             "symbol": symbol,
@@ -242,10 +242,14 @@ def backtest_symbol(
     bars = load_bars(db, symbol)
     if bars.empty:
         raise ValueError(f"No stored daily bars for {symbol}; fetch data first")
+    stock = db.get(Stock, symbol)
+    position_quantity = stock.quantity if stock else 0
     if strategy == "oversold_rebound":
         result = backtest_oversold_rebound(
             bars,
             initial_capital=initial_capital,
+            position_quantity=position_quantity,
+            cost_price=stock.cost_price if stock else None,
         )
     elif strategy == "score_threshold":
         result = backtest_bars(
@@ -255,10 +259,10 @@ def backtest_symbol(
             minimum_history_days=settings.min_history_days,
             entry_score_threshold=entry_score_threshold,
             exit_score_threshold=exit_score_threshold,
+            position_quantity=position_quantity,
         )
     else:
         raise ValueError(f"Unknown backtest strategy: {strategy}")
-    stock = db.get(Stock, symbol)
     return {
         "symbol": symbol,
         "stock_name": stock.name if stock else None,

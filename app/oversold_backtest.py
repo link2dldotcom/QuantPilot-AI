@@ -310,10 +310,18 @@ class OversoldPandasData(bt.feeds.PandasData):
 def backtest_oversold_rebound(
     bars: pd.DataFrame,
     initial_capital: float = 100_000,
+    position_quantity: int = 0,
+    cost_price: float | None = None,
 ) -> dict[str, Any]:
     """Run the specified long-only strategy on an OHLCV DataFrame."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
         raise ValueError("initial_capital must be a finite positive number")
+    if position_quantity < 0:
+        raise ValueError("position_quantity must not be negative")
+    if cost_price is not None and (
+        not math.isfinite(cost_price) or cost_price <= 0
+    ):
+        raise ValueError("cost_price must be a finite positive number")
     data = add_oversold_indicators(bars)
     if len(data) < 50:
         raise ValueError(f"Insufficient history: got {len(data)} rows; need at least 50")
@@ -429,11 +437,147 @@ def backtest_oversold_rebound(
         "stamp_tax_rate_pct": STAMP_TAX_RATE * 100,
         "slippage_rate_pct": SLIPPAGE_RATE * 100,
         "fundamental_filter_applied": False,
+        "today_advice": _oversold_today_advice(data, position_quantity, cost_price),
         "start_date": _date_key(data.iloc[0]["trade_date"]),
         "end_date": _date_key(data.iloc[-1]["trade_date"]),
         "trades": trades,
         "chart_data": chart_data,
     }
+
+
+def _oversold_today_advice(
+    data: pd.DataFrame,
+    position_quantity: int,
+    cost_price: float | None,
+) -> dict[str, Any]:
+    latest = data.iloc[-1]
+    previous = data.iloc[-2]
+    signal_date = _date_key(latest["trade_date"])
+    execution = "下一交易日开盘"
+    lower_band_limit = float(latest["lb"]) * 1.015
+    j_oversold = (
+        float(previous["j"]) < 0
+        or float(latest["j"]) < 0
+        or float(latest["k"]) < 20
+    )
+    a_passed = float(latest["low"]) <= lower_band_limit and float(latest["close"]) < float(latest["mb"])
+    b_passed = j_oversold and float(latest["j"]) > float(previous["j"])
+    c_passed = (
+        float(latest["dif"]) < 0
+        and float(latest["macd_hist"]) < 0
+        and float(latest["macd_hist"]) > float(previous["macd_hist"])
+    )
+    d_passed = (
+        float(latest["volume"]) < float(latest["ma10_vol"])
+        and float(latest["volume"]) < float(latest["ma50_vol"])
+    )
+    golden_cross = (
+        float(previous["k"]) <= float(previous["d"])
+        and float(latest["k"]) > float(latest["d"])
+    )
+    checks = [
+        {
+            "name": "A 空间：逼近布林下轨",
+            "passed": a_passed,
+            "description": (
+                f"最低价{float(latest['low']):.3f} ≤ 下轨×1.015 {lower_band_limit:.3f}；"
+                f"收盘{float(latest['close']):.3f} < 中轨{float(latest['mb']):.3f}"
+            ),
+        },
+        {
+            "name": "B KDJ：深度超卖并拐头",
+            "passed": b_passed,
+            "description": (
+                f"前日J {float(previous['j']):.1f}，当日J {float(latest['j']):.1f}，"
+                f"K {float(latest['k']):.1f}；需曾处超卖区且J较前日上升"
+            ),
+        },
+        {
+            "name": "C MACD：空头动能衰减",
+            "passed": c_passed,
+            "description": (
+                f"DIF {float(latest['dif']):.4f}；MACD柱前日"
+                f"{float(previous['macd_hist']):.4f} → 当日{float(latest['macd_hist']):.4f}；"
+                "需DIF、柱体均在零轴下且绿柱缩短"
+            ),
+        },
+        {
+            "name": "D 成交量：低于短中期均量",
+            "passed": d_passed,
+            "description": (
+                f"成交量{float(latest['volume']):,.0f}；10日均量{float(latest['ma10_vol']):,.0f}；"
+                f"50日均量{float(latest['ma50_vol']):,.0f}"
+            ),
+        },
+        {
+            "name": "KDJ金叉（可选加分）",
+            "passed": None,
+            "description": "已金叉" if golden_cross else "未金叉；不影响四项必选条件",
+        },
+    ]
+
+    def advice(action: str, title: str, detail: str, quantity: int = 0):
+        return {
+            "action": action,
+            "title": title,
+            "detail": detail,
+            "checks": checks,
+            "signal_date": signal_date,
+            "position_quantity": position_quantity,
+            "suggested_quantity": quantity,
+            "execution": execution,
+        }
+
+    if position_quantity == 0:
+        if bool(latest["buy_signal"]):
+            return advice(
+                "buy",
+                "出现策略买入信号",
+                "A-D四项入场条件全部满足。信号在最新日线收盘后确认，按策略在下一交易日开盘评估执行。",
+            )
+        return advice(
+            "wait",
+            "暂不建议开仓",
+            "查看下方A-D条件检查；必选条件未全部满足，暂不按此策略开仓。",
+        )
+
+    close = float(latest["close"])
+    loss_limit = cost_price is not None and close <= cost_price * 0.95
+    if (
+        bool(latest["sell_lower_break"])
+        or bool(latest["sell_new_low"])
+        or loss_limit
+    ):
+        reasons = []
+        if bool(latest["sell_lower_break"]):
+            reasons.append("连续两日收盘跌破布林下轨")
+        if bool(latest["sell_new_low"]):
+            reasons.append("收盘跌破前20日最低价的98%")
+        if loss_limit:
+            reasons.append("按持仓成本计算亏损达到5%")
+        return advice("sell", "策略止损信号", "；".join(reasons) + "，策略信号建议退出持仓。", position_quantity)
+
+    if bool(latest["sell_upper_band"]) or bool(latest["sell_j_overbought"]):
+        reason = "触及布林上轨" if bool(latest["sell_upper_band"]) else "KDJ J值超过85"
+        return advice("sell", "策略止盈信号", f"{reason}，策略信号建议退出持仓。", position_quantity)
+
+    if bool(latest["touch_mid"]):
+        half_quantity = (position_quantity // 2 // LOT_SIZE) * LOT_SIZE
+        if half_quantity == 0:
+            return advice(
+                "sell",
+                "中轨止盈信号",
+                "触及布林中轨；持仓不足以按100股整手减半，策略信号建议退出剩余持仓。",
+                position_quantity,
+            )
+        return advice(
+            "reduce",
+            "中轨分批止盈信号",
+            "触及布林中轨，策略信号建议减持约一半；如次日未放量站稳中轨，再评估退出剩余持仓。",
+            half_quantity,
+        )
+
+    return advice("hold", "暂持有并观察", "最新日线未触发策略止盈或止损条件。")
 
 
 def _finite_or_none(value: object | None) -> float | None:

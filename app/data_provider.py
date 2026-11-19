@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 import akshare as ak
 from app.config import settings
@@ -15,6 +15,19 @@ COLUMN_MAP = {
     "换手率": "turnover_rate",
     "涨跌幅": "pct_change",
 }
+
+CHINA_TIMEZONE = timezone(timedelta(hours=8))
+
+
+def latest_completed_daily_end_date(now: datetime | None = None) -> str:
+    current = now or datetime.now(CHINA_TIMEZONE)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=CHINA_TIMEZONE)
+    else:
+        current = current.astimezone(CHINA_TIMEZONE)
+    completed_today = (current.hour, current.minute) >= (15, 5)
+    end_date = current.date() if completed_today else current.date() - timedelta(days=1)
+    return end_date.strftime("%Y%m%d")
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:

@@ -112,7 +112,7 @@ def test_sync_symbol_saves_missing_stock_name(monkeypatch):
     monkeypatch.setattr(
         services,
         "fetch_daily_bars",
-        lambda symbol: pd.DataFrame(
+        lambda symbol, end_date=None: pd.DataFrame(
             {
                 "trade_date": [date(2025, 1, 2)],
                 "open": [10.0],

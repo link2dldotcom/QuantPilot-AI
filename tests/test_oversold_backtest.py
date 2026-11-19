@@ -55,6 +55,54 @@ def test_oversold_indicators_and_empty_backtest_return_expected_fields():
     assert result["total_return_pct"] == 0
 
 
+def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
+    frame = _bars()
+    prepared = add_oversold_indicators(frame)
+    for column in (
+        "buy_signal",
+        "sell_lower_break",
+        "sell_new_low",
+        "sell_upper_band",
+        "sell_j_overbought",
+        "touch_mid",
+    ):
+        prepared[column] = False
+    prepared.loc[59, "mb"] = 10.2
+    prepared.loc[59, "lb"] = 10.2
+    prepared.loc[58, "j"] = -1
+    prepared.loc[59, "j"] = 0
+    prepared.loc[59, "k"] = 10
+    prepared.loc[59, "d"] = 11
+    prepared.loc[58, "macd_hist"] = -0.2
+    prepared.loc[59, "macd_hist"] = -0.1
+    prepared.loc[59, "dif"] = -0.01
+    prepared.loc[59, "ma10_vol"] = 1200
+    prepared.loc[59, "ma50_vol"] = 1500
+    prepared.loc[59, "buy_signal"] = True
+    monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
+
+    no_position = backtest_oversold_rebound(frame)
+    assert no_position["today_advice"]["action"] == "buy"
+    assert no_position["today_advice"]["signal_date"] == "2025-03-01"
+    assert all(
+        check["passed"] for check in no_position["today_advice"]["checks"][:4]
+    )
+    assert "最低价" in no_position["today_advice"]["checks"][0]["description"]
+
+    prepared.loc[59, "buy_signal"] = False
+    prepared.loc[59, "touch_mid"] = True
+    monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
+    held_position = backtest_oversold_rebound(frame, position_quantity=300)
+    assert held_position["today_advice"]["action"] == "reduce"
+    assert held_position["today_advice"]["suggested_quantity"] == 100
+
+    stopped_position = backtest_oversold_rebound(
+        frame, position_quantity=300, cost_price=11
+    )
+    assert stopped_position["today_advice"]["action"] == "sell"
+    assert stopped_position["today_advice"]["suggested_quantity"] == 300
+
+
 def test_oversold_strategy_fills_on_next_open_and_applies_exit_costs(monkeypatch):
     frame = _bars(55)
     frame.loc[53, ["open", "high", "low", "close"]] = [11.0, 11.2, 10.8, 11.0]
@@ -64,6 +112,12 @@ def test_oversold_strategy_fills_on_next_open_and_applies_exit_costs(monkeypatch
     prepared["ub"] = 15.0
     prepared["lb"] = 8.0
     prepared["ma10_vol"] = 1000.0
+    prepared["ma50_vol"] = 1000.0
+    prepared["dif"] = -0.1
+    prepared["macd_hist"] = -0.1
+    prepared["j"] = 10.0
+    prepared["k"] = 10.0
+    prepared["d"] = 20.0
     prepared["buy_signal"] = False
     prepared["sell_lower_break"] = False
     prepared["sell_new_low"] = False
@@ -106,6 +160,12 @@ def test_oversold_strategy_closes_open_position_at_period_end(monkeypatch):
     prepared["ub"] = 15.0
     prepared["lb"] = 8.0
     prepared["ma10_vol"] = 1000.0
+    prepared["ma50_vol"] = 1000.0
+    prepared["dif"] = -0.1
+    prepared["macd_hist"] = -0.1
+    prepared["j"] = 10.0
+    prepared["k"] = 10.0
+    prepared["d"] = 20.0
     for column in (
         "buy_signal",
         "sell_lower_break",

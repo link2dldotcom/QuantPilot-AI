@@ -187,9 +187,38 @@ def score_latest(df: pd.DataFrame) -> dict:
     else:
         signal = "avoid"
 
+    factor_details = {
+        "trend": (
+            f"收盘价{float(row['close']):.3f}与MA20 {float(row['ma20']):.3f}比较；"
+            f"MA20 {float(row['ma20']):.3f}与MA55 {float(row['ma55']):.3f}比较；"
+            f"MA20近5日斜率{slope:+.2f}%"
+        ),
+        "volume_price": (
+            f"5日/20日均量比{vr:.2f}；近5日涨跌{ret5:+.2f}%"
+        ),
+        "turnover": (
+            "换手率数据缺失，按中性分处理"
+            if pd.isna(tr)
+            else f"当日换手率相对20日均值{float(tr):.2f}倍"
+        ),
+        "momentum": f"近5日涨跌{ret5:+.2f}%；近20日涨跌{r20:+.2f}%",
+        "risk": f"ATR占收盘价{atr_pct:.2f}%；20日回撤{float(row['drawdown20']):+.2f}%",
+        "chip_concentration": (
+            "近5日筹码集中度数据缺失，本次未计入该因子"
+            if chip_change is None
+            else f"近5日70%筹码集中度变化{chip_change * 100:+.2f}个百分点"
+        ),
+        "main_fund_flow": (
+            "近5日主力资金数据缺失，本次未计入该因子"
+            if flow_ratio is None
+            else f"近5日主力净流入占成交额{flow_ratio * 100:+.2f}%"
+        ),
+    }
+
     return {
         "total_score": total,
         "factor_scores": normalized_factor_scores,
+        "factor_details": factor_details,
         "available_factors_weight_pct": round(available_weight, 2),
         "signal": signal,
         "patterns": patterns,

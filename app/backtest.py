@@ -64,6 +64,7 @@ def backtest_bars(
     minimum_history_days: int = 60,
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
+    position_quantity: int = 0,
 ) -> dict:
     """Backtest the score-threshold strategy using next-session open fills."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -76,8 +77,12 @@ def backtest_bars(
         raise ValueError("exit_score_threshold must be between 0 and 100")
     if exit_score_threshold >= entry_score_threshold:
         raise ValueError("exit_score_threshold must be less than entry_score_threshold")
+    if position_quantity < 0:
+        raise ValueError("position_quantity must not be negative")
     data = _prepare_backtest_data(bars, minimum_history_days)
     scores = _calculate_historical_scores(data, minimum_history_days)
+    latest_score_result = score_latest(data)
+    latest_score = float(latest_score_result["total_score"])
 
     cash = float(initial_capital)
     shares = 0.0
@@ -168,6 +173,31 @@ def backtest_bars(
         if periods > 0
         else 0.0
     )
+    buy_prices = {trade["entry_date"]: trade["entry_price"] for trade in trades}
+    sell_prices = {trade["exit_date"]: trade["exit_price"] for trade in trades}
+    chart_data = [
+        {
+            "trade_date": _date_key(row["trade_date"]),
+            "close": round(float(row["close"]), 4),
+            "mb": None,
+            "ub": None,
+            "lb": None,
+            "buy": _date_key(row["trade_date"]) in buy_prices,
+            "sell": _date_key(row["trade_date"]) in sell_prices,
+            "buy_price": buy_prices.get(_date_key(row["trade_date"])),
+            "sell_price": sell_prices.get(_date_key(row["trade_date"])),
+        }
+        for _, row in data.iterrows()
+    ]
+    today_advice = _score_today_advice(
+        latest_score,
+        entry_score_threshold,
+        exit_score_threshold,
+        position_quantity,
+        _date_key(data.iloc[-1]["trade_date"]),
+        latest_score_result.get("factor_scores", {}),
+        latest_score_result.get("factor_details", {}),
+    )
 
     return {
         "strategy": "score_threshold",
@@ -190,9 +220,12 @@ def backtest_bars(
         "winning_trades": len(winning_returns),
         "losing_trades": len(losing_returns),
         "cost_per_side_pct": round(cost_rate * 100, 4),
-        "start_date": str(data.iloc[0]["trade_date"]),
-        "end_date": str(data.iloc[-1]["trade_date"]),
+        "start_date": _date_key(data.iloc[0]["trade_date"]),
+        "end_date": _date_key(data.iloc[-1]["trade_date"]),
         "trades": trades,
+        "chart_data": chart_data,
+        "latest_score": latest_score,
+        "today_advice": today_advice,
     }
 
 
@@ -305,11 +338,98 @@ def _completed_trade(
 ) -> dict:
     pnl = proceeds - invested_capital
     return {
-        "entry_date": str(entry_date),
-        "exit_date": str(exit_date),
+        "entry_date": _date_key(entry_date),
+        "exit_date": _date_key(exit_date),
         "entry_price": round(entry_price, 4),
         "exit_price": round(exit_price, 4),
         "pnl": round(pnl, 2),
         "return_pct": round(pnl / invested_capital * 100, 4),
         "exit_reason": exit_reason,
+    }
+
+
+def _date_key(value) -> str:
+    return str(pd.Timestamp(value).date())
+
+
+def _score_today_advice(
+    score: float,
+    entry_threshold: int,
+    exit_threshold: int,
+    position_quantity: int,
+    signal_date: str,
+    factor_scores: dict[str, float],
+    factor_details: dict[str, str],
+) -> dict:
+    if position_quantity > 0 and score < exit_threshold:
+        action, title = "sell", "评分触发卖出"
+        quantity = position_quantity
+    elif position_quantity > 0:
+        action, title = "hold", "评分未触发卖出"
+        quantity = 0
+    elif score >= entry_threshold:
+        action, title = "buy", "评分触发买入"
+        quantity = 0
+    else:
+        action, title = "wait", "暂不建议开仓"
+        quantity = 0
+
+    factor_labels = {
+        "trend": "趋势（权重25%）",
+        "volume_price": "量价（权重20%）",
+        "turnover": "换手（权重10%）",
+        "momentum": "动量（权重15%）",
+        "risk": "风险（权重10%）",
+        "chip_concentration": "筹码集中度（权重10%）",
+        "main_fund_flow": "主力资金（权重10%）",
+    }
+    checks = [
+        {
+            "name": label,
+            "passed": None,
+            "description": (
+                f"贡献{factor_scores[key]:.1f}分；{factor_details[key]}"
+                if key in factor_scores
+                else factor_details.get(key, "暂无该因子明细")
+            ),
+        }
+        for key, label in factor_labels.items()
+    ]
+    holding_description = (
+        f"当前持仓{position_quantity}股"
+        if position_quantity > 0
+        else "当前无持仓"
+    )
+    if action == "sell":
+        detail = (
+            f"最新总分{score:.1f}/100，低于卖出阈值{exit_threshold}；"
+            f"{holding_description}，策略信号建议评估退出。"
+        )
+    elif action == "hold":
+        detail = (
+            f"最新总分{score:.1f}/100，未低于卖出阈值{exit_threshold}；"
+            f"{holding_description}，暂未触发策略卖出条件。"
+        )
+    elif action == "buy":
+        detail = (
+            f"最新总分{score:.1f}/100，达到买入阈值{entry_threshold}；"
+            f"{holding_description}，信号收盘确认，按策略在下一交易日开盘评估执行。"
+        )
+    else:
+        detail = (
+            f"最新总分{score:.1f}/100，未达到买入阈值{entry_threshold}；"
+            f"{holding_description}，继续等待买入条件。"
+        )
+    return {
+        "action": action,
+        "title": title,
+        "detail": detail,
+        "checks": checks,
+        "signal_date": signal_date,
+        "position_quantity": position_quantity,
+        "suggested_quantity": quantity,
+        "score": score,
+        "entry_threshold": entry_threshold,
+        "exit_threshold": exit_threshold,
+        "execution": "下一交易日开盘",
     }
