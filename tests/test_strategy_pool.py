@@ -72,3 +72,37 @@ def test_score_strategy_pool_validates_score_thresholds():
             entry_score_threshold=50,
             exit_score_threshold=50,
         )
+
+
+def test_scan_universe_supports_score_sort(monkeypatch):
+    stocks = [
+        SimpleNamespace(symbol="600001"),
+        SimpleNamespace(symbol="600002"),
+        SimpleNamespace(symbol="600003"),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db, symbol=None: stocks)
+
+    scores = {
+        "600001": 80,
+        "600002": 40,
+        "600003": None,
+    }
+
+    def fake_scan_symbol(db, stock):
+        score = scores[stock.symbol]
+        result = {"symbol": stock.symbol}
+        if score is not None:
+            result["total_score"] = score
+        return result
+
+    monkeypatch.setattr(services, "scan_symbol", fake_scan_symbol)
+
+    assert [
+        item["symbol"] for item in services.scan_universe(None, score_sort="desc")
+    ] == ["600001", "600002", "600003"]
+    assert [
+        item["symbol"] for item in services.scan_universe(None, score_sort="asc")
+    ] == ["600002", "600001", "600003"]
+
+    with pytest.raises(ValueError, match="score_sort"):
+        services.scan_universe(None, score_sort="invalid")

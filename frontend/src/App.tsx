@@ -1092,7 +1092,7 @@ function App() {
               />
 
               <section className="content-grid">
-                <ScanTable results={scanResults.slice(0, 20)} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} />
+                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} limit={20} />
                 <FactorPanel result={selectedScan} stock={selectedStock} />
               </section>
               <SyncSummary results={syncResults} />
@@ -1394,25 +1394,51 @@ function PanelHeading({ title, subtitle, action }: { title: string; subtitle: st
   return <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div>{action}</div>
 }
 
-function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = false }: {
+function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = false, limit }: {
   results: ScanResult[]
   selectedSymbol: string
   onSelect: (symbol: string) => void
   onViewAll: () => void
   expanded?: boolean
+  limit?: number
 }) {
+  const [scoreSort, setScoreSort] = useState<'asc' | 'desc'>('desc')
+  const sortedResults = useMemo(() => {
+    return [...results].sort((left, right) => {
+      const leftScore = left.status === 'ok' && typeof left.total_score === 'number' ? left.total_score : null
+      const rightScore = right.status === 'ok' && typeof right.total_score === 'number' ? right.total_score : null
+      if (leftScore === null && rightScore === null) return left.symbol.localeCompare(right.symbol, 'zh-CN')
+      if (leftScore === null) return 1
+      if (rightScore === null) return -1
+      return scoreSort === 'desc' ? rightScore - leftScore : leftScore - rightScore
+    })
+  }, [results, scoreSort])
+
   return (
     <section className="panel scan-panel">
       <PanelHeading
         title="扫描结果"
-        subtitle="按当前策略评分排序"
+        subtitle={scoreSort === 'desc' ? '按评分从高到低排序' : '按评分从低到高排序'}
         action={!expanded && <button className="text-button" onClick={onViewAll}>全部结果 <Icon name="arrow" /></button>}
       />
       <div className="table-scroll">
         <table className="data-table">
-          <thead><tr><th>股票</th><th>评分</th><th>信号</th><th>形态提示</th><th>覆盖率</th><th>日期</th></tr></thead>
+          <thead><tr>
+            <th>股票</th>
+            <th aria-sort={scoreSort === 'asc' ? 'ascending' : 'descending'}>
+              <button
+                className="score-sort-button"
+                type="button"
+                onClick={() => setScoreSort((current) => current === 'desc' ? 'asc' : 'desc')}
+              >
+                评分
+                <span aria-hidden="true">{scoreSort === 'asc' ? '↑' : '↓'}</span>
+              </button>
+            </th>
+            <th>信号</th><th>形态提示</th><th>覆盖率</th><th>日期</th>
+          </tr></thead>
           <tbody>
-            {results.map((result) => (
+            {sortedResults.slice(0, limit).map((result) => (
               <tr key={result.symbol} className={result.symbol === selectedSymbol ? 'row-selected' : ''} onClick={() => onSelect(result.symbol)}>
                 <td><button className="stock-link" onClick={(event) => { event.stopPropagation(); onSelect(result.symbol) }}><strong>{result.symbol}</strong><span>{result.name ?? '—'}</span></button></td>
                 <td>{result.status === 'ok' ? <ScoreBadge score={result.total_score ?? 0} /> : <span className="muted">—</span>}</td>
@@ -1520,7 +1546,7 @@ function FactorPanel({ result, stock }: { result: ScanResult | undefined; stock:
       <PanelHeading title="标的分析" subtitle={result?.status === 'ok' ? `${result.symbol} · ${result.trade_date ?? ''}` : '选择扫描结果查看详细指标'} />
       {result?.status === 'ok' ? (
         <>
-          <div className="factor-stock-head"><div className="ticker-avatar">{result.symbol.slice(-2)}</div><div><strong>{result.name ?? stock?.name ?? result.symbol}</strong><span>{result.symbol} <i /> 收盘 {formatNumber(result.close, 2)}</span></div><ScoreBadge score={result.total_score ?? 0} /></div>
+          <div className="factor-stock-head"><div className="ticker-avatar">{formatNumber(result.total_score, 0)}</div><div><strong>{result.name ?? stock?.name ?? result.symbol}</strong><span>{result.symbol} <i /> 收盘 {formatNumber(result.close, 2)}</span></div><ScoreBadge score={result.total_score ?? 0} /></div>
           <div className="factor-coverage"><span>评分权重覆盖</span><strong>{formatNumber(result.available_factors_weight_pct, 0)}%</strong><div className="coverage-track"><i style={{ width: `${Math.min(result.available_factors_weight_pct ?? 0, 100)}%` }} /></div></div>
           <div className="factor-bars">
             {factorOrder.map((factor) => {

@@ -54,7 +54,7 @@ def test_kdj_uses_recursive_sma_and_fundamental_filter_bounds():
 def test_oversold_indicators_and_empty_backtest_return_expected_fields():
     frame = add_oversold_indicators(_bars())
 
-    assert {"ub", "mb", "lb", "dif", "dea", "macd_hist", "k", "d", "j", "ma10_vol", "ma50_vol"} <= set(frame.columns)
+    assert {"ub", "mb", "lb", "dif", "dea", "macd_hist", "k", "d", "j", "cci", "cci20", "sell_cci_overbought", "ma10_vol", "ma50_vol"} <= set(frame.columns)
     assert frame["buy_signal"].dtype == bool
     result = backtest_oversold_rebound(_bars())
 

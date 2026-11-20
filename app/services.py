@@ -251,13 +251,27 @@ def main_board_chinext_top_stocks(db, limit: int = 10):
     }
 
 
-def scan_universe(db, symbol: str | None = None):
+def scan_universe(db, symbol: str | None = None, score_sort: str = "desc"):
+    if score_sort not in {"asc", "desc"}:
+        raise ValueError("score_sort must be 'asc' or 'desc'")
     stocks = get_stocks(db, symbol)
     results = [scan_symbol(db, stock) for stock in stocks]
+    if score_sort == "asc":
+        return sorted(
+            results,
+            key=lambda x: (
+                x.get("total_score") is None,
+                x.get("total_score", 0),
+                x.get("symbol", ""),
+            ),
+        )
     return sorted(
         results,
-        key=lambda x: x.get("total_score", -1),
-        reverse=True,
+        key=lambda x: (
+            x.get("total_score") is None,
+            -(x.get("total_score") or 0),
+            x.get("symbol", ""),
+        ),
     )
 
 

@@ -96,6 +96,21 @@ def add_oversold_indicators(bars: pd.DataFrame) -> pd.DataFrame:
     data["ma10_vol"] = data["volume"].rolling(10, min_periods=10).mean()
     data["ma50_vol"] = data["volume"].rolling(50, min_periods=50).mean()
 
+    # 商品通道指数（CCI）：典型价相对20日均值的偏离程度。
+    typical_price = (data["high"] + data["low"] + data["close"]) / 3
+    typical_sma = typical_price.rolling(20, min_periods=20).mean()
+    mean_deviation = typical_price.rolling(
+        20, min_periods=20
+    ).apply(
+        lambda values: np.mean(np.abs(values - np.mean(values))),
+        raw=True,
+    )
+    data["cci20"] = (
+        (typical_price - typical_sma)
+        / (0.015 * mean_deviation.replace(0, np.nan))
+    )
+    data["cci"] = data["cci20"]
+
     data["buy_signal"] = (
         (data["low"] <= data["lb"] * 1.015)
         & (close < data["mb"])
@@ -106,6 +121,8 @@ def add_oversold_indicators(bars: pd.DataFrame) -> pd.DataFrame:
         & (data["macd_hist"] > data["macd_hist"].shift(1))
         & (data["volume"] < data["ma10_vol"])
         & (data["volume"] < data["ma50_vol"])
+        & (data["cci20"] < -100)
+        & (data["cci20"] > data["cci20"].shift(1))
     ).fillna(False)
 
     data["sell_lower_break"] = (
@@ -116,6 +133,7 @@ def add_oversold_indicators(bars: pd.DataFrame) -> pd.DataFrame:
     data["sell_new_low"] = (close < prior_lowest * 0.98).fillna(False)
     data["sell_upper_band"] = (data["high"] >= data["ub"] * 0.99).fillna(False)
     data["sell_j_overbought"] = (data["j"] > 85).fillna(False)
+    data["sell_cci_overbought"] = (data["cci20"] > 100).fillna(False)
     data["touch_mid"] = (data["high"] >= data["mb"]).fillna(False)
     return data
 
@@ -194,8 +212,16 @@ class OversoldReboundStrategy(bt.Strategy):
                 return
 
         if bool(self.data.sell_upper_band[0]) or bool(self.data.sell_j_overbought[0]):
-            reason = "upper_band" if bool(self.data.sell_upper_band[0]) else "j_overbought"
+            reason = (
+                "upper_band"
+                if bool(self.data.sell_upper_band[0])
+                else "j_overbought"
+            )
             self._submit(self.close(), reason)
+            return
+
+        if bool(self.data.sell_cci_overbought[0]):
+            self._submit(self.close(), "cci_overbought")
             return
 
         if self.confirm_mid:
@@ -282,6 +308,7 @@ class OversoldPandasData(bt.feeds.PandasData):
         "sell_new_low",
         "sell_upper_band",
         "sell_j_overbought",
+        "sell_cci_overbought",
         "touch_mid",
         "mb",
         "ub",
@@ -301,6 +328,7 @@ class OversoldPandasData(bt.feeds.PandasData):
         ("sell_new_low", "sell_new_low"),
         ("sell_upper_band", "sell_upper_band"),
         ("sell_j_overbought", "sell_j_overbought"),
+        ("sell_cci_overbought", "sell_cci_overbought"),
         ("touch_mid", "touch_mid"),
         ("mb", "mb"),
         ("ub", "ub"),
@@ -329,6 +357,12 @@ def backtest_oversold_rebound(
         add_oversold_indicators(bars),
         market_index_bars,
     )
+    if "cci20" not in data.columns:
+        data["cci20"] = np.nan
+    if "cci" not in data.columns:
+        data["cci"] = data["cci20"]
+    if "sell_cci_overbought" not in data.columns:
+        data["sell_cci_overbought"] = False
     data["stock_buy_signal"] = data["buy_signal"]
     data["buy_signal"] = data["buy_signal"] & data["market_buy_allowed"]
     if len(data) < 50:
@@ -427,10 +461,11 @@ def backtest_oversold_rebound(
     return {
         "strategy": "oversold_rebound",
         "entry_rule": (
-            "BOLL下轨支撑 + KDJ超卖拐头 + MACD绿柱缩短 + 成交量低于10/50日均量；"
+            "BOLL下轨支撑 + KDJ超卖拐头 + MACD绿柱缩短 + 成交量低于10/50日均量"
+            " + CCI(20)<-100且当日较前日回升；"
             "且上证综指收盘高于MA20或当日跌幅小于1.5%"
         ),
-        "exit_rule": "中轨减半；中轨未放量站稳离场；上轨/J>85止盈；下轨破位/20日新低/-5%止损",
+        "exit_rule": "中轨减半；中轨未放量站稳离场；上轨/J>85/CCI(20)>100止盈；下轨破位/20日新低/-5%止损",
         "execution": "next_open",
         "initial_capital": round(initial_capital, 2),
         "ending_equity": round(ending_equity, 2),
@@ -486,6 +521,22 @@ def _oversold_today_advice(
         float(previous["k"]) <= float(previous["d"])
         and float(latest["k"]) > float(latest["d"])
     )
+    cci = latest.get("cci20", np.nan)
+    previous_cci = previous.get("cci20", np.nan)
+    cci_oversold_turn = (
+        pd.notna(cci)
+        and pd.notna(previous_cci)
+        and float(cci) < -100
+        and float(cci) > float(previous_cci)
+    )
+    cci_overbought = bool(latest.get("sell_cci_overbought", False))
+    if pd.isna(cci):
+        cci_description = "CCI(20) 数据不足"
+    else:
+        cci_description = (
+            f"CCI(20) 前日{float(previous_cci):.1f} → 当日{float(cci):.1f}；"
+            "买入需由-100以下回升"
+        )
     checks = [
         {
             "name": "A 空间：逼近布林下轨",
@@ -521,6 +572,11 @@ def _oversold_today_advice(
             ),
         },
         market_filter_check(latest),
+        {
+            "name": "E CCI：超卖回升",
+            "passed": cci_oversold_turn,
+            "description": cci_description,
+        },
         {
             "name": "KDJ金叉（可选加分）",
             "passed": None,
@@ -575,8 +631,17 @@ def _oversold_today_advice(
             reasons.append("按持仓成本计算亏损达到5%")
         return advice("sell", "策略止损信号", "；".join(reasons) + "，策略信号建议退出持仓。", position_quantity)
 
-    if bool(latest["sell_upper_band"]) or bool(latest["sell_j_overbought"]):
-        reason = "触及布林上轨" if bool(latest["sell_upper_band"]) else "KDJ J值超过85"
+    if (
+        bool(latest["sell_upper_band"])
+        or bool(latest["sell_j_overbought"])
+        or cci_overbought
+    ):
+        if bool(latest["sell_upper_band"]):
+            reason = "触及布林上轨"
+        elif bool(latest["sell_j_overbought"]):
+            reason = "KDJ J值超过85"
+        else:
+            reason = "CCI(20)超过100进入超买区"
         return advice("sell", "策略止盈信号", f"{reason}，策略信号建议退出持仓。", position_quantity)
 
     if bool(latest["touch_mid"]):

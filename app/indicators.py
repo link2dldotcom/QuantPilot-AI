@@ -8,6 +8,21 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     for window in (5, 10, 20, 55):
         out[f"ma{window}"] = out["close"].rolling(window).mean()
 
+    for window in (14, 20):
+        typical_price = (out["high"] + out["low"] + out["close"]) / 3
+        typical_sma = typical_price.rolling(window, min_periods=window).mean()
+        mean_deviation = typical_price.rolling(
+            window, min_periods=window
+        ).apply(
+            lambda values: np.mean(np.abs(values - np.mean(values))),
+            raw=True,
+        )
+        out[f"cci{window}"] = (
+            (typical_price - typical_sma)
+            / (0.015 * mean_deviation.replace(0, np.nan))
+        )
+    out["cci"] = out["cci20"]
+
     out["volume_ma5"] = out["volume"].rolling(5).mean()
     out["volume_ma20"] = out["volume"].rolling(20).mean()
     out["volume_ratio_5_20"] = out["volume_ma5"] / out["volume_ma20"].replace(0, np.nan)

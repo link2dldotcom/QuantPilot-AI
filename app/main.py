@@ -113,8 +113,12 @@ def sync_data(
 
 
 @app.get("/api/scan")
-def scan(symbol: str | None = None, db: Session = Depends(get_db)):
-    return scan_universe(db, symbol)
+def scan(
+    symbol: str | None = None,
+    sort: str = Query("desc", pattern="^(asc|desc)$"),
+    db: Session = Depends(get_db),
+):
+    return scan_universe(db, symbol, score_sort=sort)
 
 
 @app.get("/api/strategy-pool")
