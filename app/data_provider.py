@@ -1,4 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
+import math
+import re
+import threading
+import time
 import pandas as pd
 import akshare as ak
 from app.config import settings
@@ -17,6 +21,77 @@ COLUMN_MAP = {
 }
 
 CHINA_TIMEZONE = timezone(timedelta(hours=8))
+_EASTMONEY_COOLDOWN_SECONDS = (300, 600, 1200, 2400)
+_eastmoney_state_lock = threading.Lock()
+_eastmoney_request_lock = threading.Lock()
+_eastmoney_cooldown_until = 0.0
+_eastmoney_failure_streak = 0
+
+
+class EastmoneyCircuitOpenError(RuntimeError):
+    """Raised when Eastmoney calls are skipped during the rate-limit cooldown."""
+
+
+def _looks_like_eastmoney_rate_limit(error: Exception) -> bool:
+    message = f"{type(error).__name__}: {error}".lower()
+    markers = (
+        "rate limit",
+        "rate limited",
+        "too many requests",
+        "请求过于频繁",
+        "短时间内请求过多",
+        "当前 ip 被临时限流",
+        "当前ip被临时限流",
+        "remote end closed connection without response",
+        "remotedisconnected",
+        "connection reset by peer",
+        "远程主机强迫关闭",
+    )
+    return (
+        any(marker in message for marker in markers)
+        or re.search(r"\b429\b", message) is not None
+        or (
+            "push2" in message
+            and ("disconnect" in message or "断开" in message)
+        )
+    )
+
+
+def _eastmoney_cooldown_message() -> str:
+    remaining = max(1, math.ceil(_eastmoney_cooldown_until - time.monotonic()))
+    minutes, seconds = divmod(remaining, 60)
+    duration = f"{minutes}分{seconds:02d}秒" if minutes else f"{seconds}秒"
+    return f"东方财富疑似触发限流，已暂停请求，预计{duration}后自动恢复；等待期间不会重试该数据源"
+
+
+def _call_eastmoney(fetch):
+    global _eastmoney_cooldown_until, _eastmoney_failure_streak
+
+    with _eastmoney_request_lock:
+        with _eastmoney_state_lock:
+            if time.monotonic() < _eastmoney_cooldown_until:
+                raise EastmoneyCircuitOpenError(_eastmoney_cooldown_message())
+
+        try:
+            result = fetch()
+        except Exception as exc:
+            if _looks_like_eastmoney_rate_limit(exc):
+                with _eastmoney_state_lock:
+                    cooldown_index = min(
+                        _eastmoney_failure_streak,
+                        len(_EASTMONEY_COOLDOWN_SECONDS) - 1,
+                    )
+                    cooldown = _EASTMONEY_COOLDOWN_SECONDS[cooldown_index]
+                    _eastmoney_failure_streak += 1
+                    _eastmoney_cooldown_until = time.monotonic() + cooldown
+                    message = _eastmoney_cooldown_message()
+                raise EastmoneyCircuitOpenError(f"{message}。原始错误：{exc}") from exc
+            raise
+
+        with _eastmoney_state_lock:
+            _eastmoney_cooldown_until = 0.0
+            _eastmoney_failure_streak = 0
+        return result
 
 
 def latest_completed_daily_end_date(now: datetime | None = None) -> str:
@@ -37,12 +112,14 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
     providers = (
         (
             "eastmoney",
-            lambda: ak.stock_zh_a_hist_em(
-                symbol=symbol,
-                period="daily",
-                start_date=start,
-                end_date=end,
-                adjust=settings.akshare_adjust,
+            lambda: _call_eastmoney(
+                lambda: ak.stock_zh_a_hist_em(
+                    symbol=symbol,
+                    period="daily",
+                    start_date=start,
+                    end_date=end,
+                    adjust=settings.akshare_adjust,
+                )
             ),
         ),
         (
@@ -55,22 +132,25 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
             ),
         ),
     )
-    failures = []
+    failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:
             frame = _normalize_daily_bars(fetch(), provider)
         except Exception as exc:
-            failures.append(f"{provider}: {exc}")
+            failures.append((provider, exc))
             continue
 
         frame.attrs["data_source"] = provider
         if failures:
-            frame.attrs["data_source_warning"] = (
-                "东方财富日线接口不可用，已自动切换腾讯日线数据"
+            frame.attrs["data_source_warning"] = _provider_fallback_warning(
+                "日线", failures
             )
         return frame
 
-    raise RuntimeError("日线数据源均不可用：" + "；".join(failures))
+    raise RuntimeError(
+        "日线数据源均不可用："
+        + "；".join(f"{provider}: {error}" for provider, error in failures)
+    )
 
 
 def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
@@ -131,11 +211,13 @@ def fetch_market_index_bars(
     providers = (
         (
             "eastmoney",
-            lambda: ak.index_zh_hist_em(
-                symbol=index_code,
-                period="daily",
-                start_date=start,
-                end_date=end,
+            lambda: _call_eastmoney(
+                lambda: ak.index_zh_hist_em(
+                    symbol=index_code,
+                    period="daily",
+                    start_date=start,
+                    end_date=end,
+                )
             ),
         ),
         (
@@ -147,22 +229,38 @@ def fetch_market_index_bars(
             ),
         ),
     )
-    failures = []
+    failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:
             frame = _normalize_market_index_bars(fetch(), provider)
         except Exception as exc:
-            failures.append(f"{provider}: {exc}")
+            failures.append((provider, exc))
             continue
 
         frame.attrs["data_source"] = provider
         if failures:
-            frame.attrs["data_source_warning"] = (
-                "东方财富指数接口不可用，已自动切换腾讯指数数据"
+            frame.attrs["data_source_warning"] = _provider_fallback_warning(
+                "指数", failures
             )
         return frame
 
-    raise RuntimeError("大盘指数数据源均不可用：" + "；".join(failures))
+    raise RuntimeError(
+        "大盘指数数据源均不可用："
+        + "；".join(f"{provider}: {error}" for provider, error in failures)
+    )
+
+
+def _provider_fallback_warning(
+    data_type: str,
+    failures: list[tuple[str, Exception]],
+) -> str:
+    eastmoney_error = next(
+        (error for provider, error in failures if provider == "eastmoney"),
+        None,
+    )
+    if isinstance(eastmoney_error, EastmoneyCircuitOpenError):
+        return f"{eastmoney_error}；{data_type}数据已切换腾讯备用源"
+    return f"东方财富{data_type}接口不可用，已自动切换腾讯{data_type}数据"
 
 
 def _tencent_index_symbol(index_code: str) -> str:
@@ -205,7 +303,7 @@ def _normalize_market_index_bars(raw: pd.DataFrame | None, provider: str) -> pd.
 
 def fetch_stock_name(symbol: str) -> str | None:
     """Fetch the displayed company name for an A-share symbol."""
-    frame = ak.stock_individual_info_em(symbol=symbol)
+    frame = _call_eastmoney(lambda: ak.stock_individual_info_em(symbol=symbol))
     if frame is None or frame.empty:
         return None
 
@@ -223,7 +321,7 @@ def fetch_stock_name(symbol: str) -> str | None:
 
 def fetch_main_board_chinext_stocks() -> list[dict]:
     """Fetch the current main-board and ChiNext stock universe from Eastmoney."""
-    frame = ak.stock_zh_a_spot_em()
+    frame = _call_eastmoney(ak.stock_zh_a_spot_em)
     if frame is None or frame.empty:
         raise ValueError("Eastmoney returned no A-share spot data")
 
@@ -271,7 +369,12 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
     errors = []
 
     try:
-        chip = ak.stock_cyq_em(symbol=symbol, adjust=settings.akshare_adjust)
+        chip = _call_eastmoney(
+            lambda: ak.stock_cyq_em(
+                symbol=symbol,
+                adjust=settings.akshare_adjust,
+            )
+        )
         if chip is None or chip.empty:
             errors.append("筹码集中度接口未返回数据")
         else:
@@ -292,12 +395,20 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
                 data = chip_data.dropna(subset=["trade_date"])
                 if data["chip_concentration_70"].notna().sum() < 6:
                     errors.append("筹码集中度有效历史不足6个交易日")
+    except EastmoneyCircuitOpenError as exc:
+        errors.append(str(exc))
+        return data, errors
     except Exception as exc:
         errors.append(f"筹码集中度接口失败: {exc}")
 
     market = "sh" if symbol.startswith("6") else "bj" if symbol.startswith(("4", "8", "9")) else "sz"
     try:
-        flow = ak.stock_fund_flow_individual_hist_em(symbol=symbol, market=market)
+        flow = _call_eastmoney(
+            lambda: ak.stock_fund_flow_individual_hist_em(
+                symbol=symbol,
+                market=market,
+            )
+        )
         if flow is None or flow.empty:
             errors.append("个股资金流接口未返回数据")
         else:
@@ -355,7 +466,7 @@ def fetch_active_sectors(limit: int = 5) -> list[dict]:
     ]
     boards = []
     for sector_type, fetcher in board_sources:
-        frame = fetcher()
+        frame = _call_eastmoney(fetcher)
         if frame is None or frame.empty:
             continue
         required = {"板块名称", "板块代码", "涨跌幅", "换手率"}
@@ -398,9 +509,13 @@ def fetch_active_sectors(limit: int = 5) -> list[dict]:
 def fetch_sector_constituents(sector_type: str, board_code: str) -> list[dict]:
     """Fetch normalized stock codes and names for one AkShare board."""
     if sector_type == "industry":
-        frame = ak.stock_board_industry_cons_em(symbol=board_code)
+        frame = _call_eastmoney(
+            lambda: ak.stock_board_industry_cons_em(symbol=board_code)
+        )
     elif sector_type == "concept":
-        frame = ak.stock_board_concept_cons_em(symbol=board_code)
+        frame = _call_eastmoney(
+            lambda: ak.stock_board_concept_cons_em(symbol=board_code)
+        )
     else:
         raise ValueError(f"Unsupported sector type: {sector_type}")
 

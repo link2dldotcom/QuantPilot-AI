@@ -6,6 +6,17 @@ import pytest
 from app import data_provider
 
 
+@pytest.fixture(autouse=True)
+def reset_eastmoney_circuit_breaker():
+    with data_provider._eastmoney_state_lock:
+        data_provider._eastmoney_cooldown_until = 0.0
+        data_provider._eastmoney_failure_streak = 0
+    yield
+    with data_provider._eastmoney_state_lock:
+        data_provider._eastmoney_cooldown_until = 0.0
+        data_provider._eastmoney_failure_streak = 0
+
+
 def test_latest_completed_daily_end_date_uses_china_market_close_time():
     china_timezone = timezone(timedelta(hours=8))
 
@@ -122,6 +133,119 @@ def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
 
     with pytest.raises(RuntimeError, match="eastmoney.*tencent"):
         data_provider.fetch_daily_bars("300043", "20250101", "20250131")
+
+
+def test_push2_rate_limit_skips_other_eastmoney_calls_and_uses_tencent(monkeypatch):
+    eastmoney_name_calls = []
+    eastmoney_daily_calls = []
+    eastmoney_index_calls = []
+    tencent_daily_calls = []
+    tencent_index_calls = []
+
+    def fail_push2(**kwargs):
+        eastmoney_name_calls.append(kwargs)
+        raise RuntimeError("push2 行情服务器断开了连接")
+
+    monkeypatch.setattr(data_provider.ak, "stock_individual_info_em", fail_push2)
+    with pytest.raises(data_provider.EastmoneyCircuitOpenError, match="5分"):
+        data_provider.fetch_stock_name("300043")
+
+    def fail_if_daily_requested(**kwargs):
+        eastmoney_daily_calls.append(kwargs)
+        raise AssertionError("Eastmoney should be skipped during cooldown")
+
+    def tencent_daily(**kwargs):
+        tencent_daily_calls.append(kwargs)
+        return pd.DataFrame(
+            {
+                "date": ["2025-01-02"],
+                "open": [10.0],
+                "close": [10.5],
+                "high": [11.0],
+                "low": [9.5],
+                "volume": [1000],
+                "amount": [10500],
+                "turnover": [0.01],
+            }
+        )
+
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_em",
+        fail_if_daily_requested,
+    )
+    monkeypatch.setattr(data_provider.ak, "stock_zh_a_hist_tx", tencent_daily)
+    daily = data_provider.fetch_daily_bars(
+        "300043",
+        start_date="20250101",
+        end_date="20250131",
+    )
+
+    def fail_if_index_requested(**kwargs):
+        eastmoney_index_calls.append(kwargs)
+        raise AssertionError("Eastmoney should be skipped during cooldown")
+
+    def tencent_index(**kwargs):
+        tencent_index_calls.append(kwargs)
+        return pd.DataFrame(
+            {
+                "date": ["2025-01-02", "2025-01-03"],
+                "close": [3200.0, 3210.0],
+            }
+        )
+
+    monkeypatch.setattr(data_provider.ak, "index_zh_hist_em", fail_if_index_requested)
+    monkeypatch.setattr(data_provider.ak, "index_zh_daily_tx", tencent_index)
+    index = data_provider.fetch_market_index_bars(
+        "000001",
+        start_date="20250101",
+        end_date="20250131",
+    )
+
+    chip_calls = []
+    flow_calls = []
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_cyq_em",
+        lambda **kwargs: chip_calls.append(kwargs),
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_fund_flow_individual_hist_em",
+        lambda **kwargs: flow_calls.append(kwargs),
+    )
+    _, warnings = data_provider.fetch_supplemental_factors("300043")
+
+    assert len(eastmoney_name_calls) == 1
+    assert eastmoney_daily_calls == []
+    assert len(tencent_daily_calls) == 1
+    assert daily.attrs["data_source"] == "tencent"
+    assert "东方财富疑似触发限流" in daily.attrs["data_source_warning"]
+    assert eastmoney_index_calls == []
+    assert len(tencent_index_calls) == 1
+    assert index.attrs["data_source"] == "tencent"
+    assert "东方财富疑似触发限流" in index.attrs["data_source_warning"]
+    assert chip_calls == []
+    assert flow_calls == []
+    assert len(warnings) == 1
+    assert "等待期间不会重试" in warnings[0]
+
+
+def test_eastmoney_cooldown_grows_to_forty_minutes(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(data_provider.time, "monotonic", lambda: now[0])
+
+    def fail_rate_limit():
+        raise RuntimeError("HTTP 429: too many requests")
+
+    for cooldown in (300, 600, 1200, 2400):
+        with pytest.raises(data_provider.EastmoneyCircuitOpenError):
+            data_provider._call_eastmoney(fail_rate_limit)
+        assert data_provider._eastmoney_cooldown_until - now[0] == cooldown
+        now[0] += cooldown
+
+    assert data_provider._call_eastmoney(lambda: "recovered") == "recovered"
+    assert data_provider._eastmoney_failure_streak == 0
 
 
 def test_fetch_market_index_bars_normalizes_eastmoney_history(monkeypatch):

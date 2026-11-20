@@ -72,7 +72,7 @@ def disable_stock(symbol: str, db: Session = Depends(get_db)):
 
 @app.post("/api/data/sync")
 def sync_data(
-    symbol: str | None = None,
+    symbol: str = Query(..., pattern=r"^\d{6}$"),
     closed_daily_bars_only: bool = False,
     db: Session = Depends(get_db),
 ):

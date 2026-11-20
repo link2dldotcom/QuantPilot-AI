@@ -3,7 +3,7 @@ import './App.css'
 
 type View = 'overview' | 'scan' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound'
-type BusyAction = 'scan' | 'sync' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
+type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -465,34 +465,57 @@ function App() {
     })
   }, [stocks, scanResults, stockScoreSort])
 
-  async function loadScanResults() {
-    const results = await request<ScanResult[]>('/api/scan')
-    setScanResults(results)
+  async function loadScanResults(symbol?: string) {
+    const path = symbol
+      ? `/api/scan?${new URLSearchParams({ symbol })}`
+      : '/api/scan'
+    const results = await request<ScanResult[]>(path)
+    if (!symbol) {
+      setScanResults(results)
+      return
+    }
+
+    setScanResults((current) => {
+      const bySymbol = new Map(current.map((result) => [result.symbol, result]))
+      results.forEach((result) => bySymbol.set(result.symbol, result))
+      return [...bySymbol.values()].sort(
+        (left, right) => (right.total_score ?? -1) - (left.total_score ?? -1),
+      )
+    })
   }
 
   useEffect(() => {
     let active = true
     async function loadInitialData() {
-      const [stocksResult, scanResult, healthResult] = await Promise.allSettled([
-        request<Stock[]>('/api/stocks'),
-        request<ScanResult[]>('/api/scan'),
-        request<{ status: string }>('/health'),
-      ])
-      if (!active) return
-
-      if (stocksResult.status === 'fulfilled') {
-        const items = stocksResult.value
+      let stocksLoaded = false
+      try {
+        const items = await request<Stock[]>('/api/stocks')
+        if (!active) return
         setStocks(items)
         if (items.length > 0) setSelectedSymbol((current) => current || items[0].symbol)
-      } else {
-        setError(stocksResult.reason instanceof Error ? stocksResult.reason.message : '无法读取股票列表')
+        stocksLoaded = true
+      } catch (cause) {
+        if (!active) return
+        setError(cause instanceof Error ? cause.message : '无法读取股票列表')
       }
-      if (scanResult.status === 'fulfilled') {
-        setScanResults(scanResult.value)
-      } else if (stocksResult.status === 'fulfilled') {
-        setError(scanResult.reason instanceof Error ? scanResult.reason.message : '无法读取扫描结果')
+
+      try {
+        const results = await request<ScanResult[]>('/api/scan')
+        if (!active) return
+        setScanResults(results)
+      } catch (cause) {
+        if (!active) return
+        if (stocksLoaded) {
+          setError(cause instanceof Error ? cause.message : '无法读取扫描结果')
+        }
       }
-      setApiOnline(healthResult.status === 'fulfilled')
+
+      try {
+        await request<{ status: string }>('/health')
+        if (active) setApiOnline(true)
+      } catch {
+        if (active) setApiOnline(false)
+      }
     }
 
     void loadInitialData()
@@ -539,45 +562,6 @@ function App() {
     setError('')
     setNotice('')
     try {
-      const syncWindow = closedDailyEndDateKey()
-      const poolAlreadySynced = stocks.every((stock) => {
-        const cached = closedDailySyncs.current.get(stock.symbol)
-        return cached?.window === syncWindow
-          && cached.result.status !== 'error'
-          && cached.result.status !== 'no_data'
-          && cached.result.market_index_sync?.status !== 'error'
-          && Boolean(cached.result.latest_date)
-      })
-      let syncWarning = ''
-      if (!poolAlreadySynced) {
-        const syncResults = await request<SyncResult[]>(
-          `/api/data/sync?${new URLSearchParams({ closed_daily_bars_only: 'true' })}`,
-          { method: 'POST' },
-        )
-        setSyncResults(syncResults)
-        for (const syncResult of syncResults) {
-          if (
-            syncResult.status !== 'error'
-            && syncResult.status !== 'no_data'
-            && syncResult.market_index_sync?.status !== 'error'
-            && syncResult.latest_date
-          ) {
-            closedDailySyncs.current.set(syncResult.symbol, {
-              window: syncResult.requested_end_date ?? syncWindow,
-              result: syncResult,
-            })
-          }
-        }
-        const failedSyncs = syncResults.filter((syncResult) =>
-          syncResult.status === 'error'
-          || syncResult.status === 'no_data'
-          || syncResult.market_index_sync?.status === 'error',
-        )
-        if (failedSyncs.length > 0) {
-          syncWarning = `；${failedSyncs.length}只股票或大盘行情同步异常，结果日期请重点核对`
-        }
-      }
-
       const params = new URLSearchParams({
         strategy: poolStrategy,
         entry_score_threshold: String(entryThreshold),
@@ -590,8 +574,7 @@ function App() {
         `股票池筛选完成：共 ${result.total_count} 只，有效分析 ${result.screened_count} 只；`
         + `买入 ${counts.buy ?? 0}、卖出 ${counts.sell ?? 0}、减仓 ${counts.reduce ?? 0}、`
         + `观望/持有 ${(counts.wait ?? 0) + (counts.hold ?? 0)}`
-        + (result.unavailable_count > 0 ? `，${result.unavailable_count} 只数据不足或分析失败` : '')
-        + syncWarning,
+        + (result.unavailable_count > 0 ? `，${result.unavailable_count} 只数据不足或分析失败` : ''),
       )
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '股票池策略筛选失败')
@@ -636,6 +619,10 @@ function App() {
   }
 
   async function syncData() {
+    if (!selectedSymbol) {
+      setError('请先选择要同步的股票')
+      return
+    }
     setBusy('sync')
     setError('')
     setNotice('')
@@ -643,7 +630,7 @@ function App() {
       const syncWindow = closedDailyEndDateKey()
       const results = await request<SyncResult[]>(
         `/api/data/sync?${new URLSearchParams({
-          ...(selectedSymbol ? { symbol: selectedSymbol } : {}),
+          symbol: selectedSymbol,
           closed_daily_bars_only: 'true',
         })}`,
         { method: 'POST' },
@@ -672,7 +659,7 @@ function App() {
         || result.market_index_sync?.status === 'error',
       ).length
       setNotice(partialCount > 0 ? `同步完成，${partialCount} 只股票有补充数据警告` : `同步完成，共 ${results.length} 只股票`)
-      await loadScanResults()
+      await loadScanResults(selectedSymbol)
       setApiOnline(true)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '数据同步失败')
@@ -947,24 +934,24 @@ function App() {
   }
 
   async function refreshPage() {
+    setBusy('refresh')
     setError('')
     setNotice('')
     try {
-      const [items] = await Promise.all([
-        request<Stock[]>('/api/stocks').then((result) => {
-          setStocks(result)
-          if (result.length > 0 && !result.some((stock) => stock.symbol === selectedSymbol)) {
-            setSelectedSymbol(result[0].symbol)
-          }
-          return result
-        }),
-        loadScanResults(),
-        request('/health').then(() => setApiOnline(true)),
-      ])
+      const items = await request<Stock[]>('/api/stocks')
+      setStocks(items)
+      if (items.length > 0 && !items.some((stock) => stock.symbol === selectedSymbol)) {
+        setSelectedSymbol(items[0].symbol)
+      }
+      await loadScanResults()
+      await request('/health')
+      setApiOnline(true)
       setNotice(`已刷新 ${items.length} 只自选股`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '刷新失败')
       setApiOnline(false)
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -981,7 +968,7 @@ function App() {
   const pageTitles: Record<View, { eyebrow: string; title: string; description: string }> = {
     overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
-    'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，集中查看最新日线操作信号。' },
+    'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，依据本地已缓存日线查看操作信号。' },
     'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
     'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
@@ -1039,9 +1026,9 @@ function App() {
                 {stocks.map((stock) => <option key={stock.symbol} value={stock.symbol}>{stock.symbol} {stock.name ?? ''}</option>)}
               </select>
             </label>
-            <button className="icon-button" onClick={() => void refreshPage()} title="刷新数据" aria-label="刷新数据"><Icon name="refresh" /></button>
-            <button className="button button-primary button-small" onClick={() => void syncData()} disabled={busy !== null || stocks.length === 0}>
-              <Icon name="sync" />{busy === 'sync' ? '同步中…' : '同步行情'}
+            <button className="icon-button" onClick={() => void refreshPage()} title="刷新数据" aria-label="刷新数据" disabled={busy !== null}><Icon name="refresh" /></button>
+            <button className="button button-primary button-small" onClick={() => void syncData()} disabled={busy !== null || stocks.length === 0 || !selectedSymbol}>
+              <Icon name="sync" />{busy === 'sync' ? '同步中…' : '同步当前股'}
             </button>
           </div>
         </header>
@@ -1465,7 +1452,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
   return (
     <>
       <section className="toolbar-panel strategy-pool-toolbar">
-        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>优先同步全部股票最新已收盘日线和上证综指；同一交易日已有成功同步结果时直接复用。</p></div></div>
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
           <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
@@ -1474,7 +1461,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
               <label>卖出分&lt;<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
             </div>
           )}
-          <button className="button button-primary" onClick={onRun} disabled={busy || managedStockCount === 0}><Icon name="scan" />{busy ? '同步并筛选中…' : '同步并筛选'}</button>
+          <button className="button button-primary" onClick={onRun} disabled={busy || managedStockCount === 0}><Icon name="scan" />{busy ? '筛选中…' : '运行策略筛选'}</button>
         </div>
       </section>
 
@@ -1510,7 +1497,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
                 </tbody>
               </table>
             </div>
-            <div className="table-footnote">信号基于最新已收盘日线；同步异常时请核对各股票信号日期。买入按下一交易日执行假设，结果仅作研究参考。</div>
+            <div className="table-footnote">信号基于本地最新已缓存日线；请核对日期是否滞后。买入按下一交易日执行假设，结果仅作研究参考。</div>
           </section>
         </>
       ) : (
