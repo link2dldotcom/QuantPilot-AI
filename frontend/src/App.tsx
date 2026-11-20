@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import './App.css'
 
 type View = 'overview' | 'scan' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
-type BacktestStrategy = 'score_threshold' | 'oversold_rebound'
+type DailyStrategy = 'score_threshold' | 'oversold_rebound'
+type BacktestStrategy = DailyStrategy | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
@@ -73,6 +74,30 @@ type TodayAdvice = {
   execution: string
 }
 
+type MtfAdvice = {
+  symbol: string
+  stock_name: string | null
+  strategy: 'ashare_mtf'
+  signal_date: string
+  close: number
+  action: string
+  title: string
+  detail: string
+  chart_setup: boolean
+  checks: AdviceCheck[]
+  position_quantity: number
+  suggested_quantity: number
+  execution: string
+  daily_data_date: string
+  intraday_data_source: string
+  timeframes: {
+    daily_bars: number
+    hourly_bars: number
+    quarter_hour_bars: number
+  }
+  data_warning: string
+}
+
 type BacktestResult = {
   symbol: string
   stock_name?: string | null
@@ -128,7 +153,7 @@ type StrategyPoolStock = {
 }
 
 type StrategyPoolResult = {
-  strategy: BacktestStrategy
+  strategy: DailyStrategy
   entry_score_threshold: number
   exit_score_threshold: number
   total_count: number
@@ -413,7 +438,7 @@ function App() {
   const [stocks, setStocks] = useState<Stock[]>([])
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
   const [strategyPoolResult, setStrategyPoolResult] = useState<StrategyPoolResult | null>(null)
-  const [poolStrategy, setPoolStrategy] = useState<BacktestStrategy>('oversold_rebound')
+  const [poolStrategy, setPoolStrategy] = useState<DailyStrategy>('oversold_rebound')
   const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState('65')
   const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState('50')
   const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
@@ -426,7 +451,9 @@ function App() {
   const [notice, setNotice] = useState('')
   const [syncResults, setSyncResults] = useState<SyncResult[]>([])
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
+  const [mtfAdvice, setMtfAdvice] = useState<MtfAdvice | null>(null)
   const [overviewAnalysis, setOverviewAnalysis] = useState<BacktestResult | null>(null)
+  const [overviewMtfAdvice, setOverviewMtfAdvice] = useState<MtfAdvice | null>(null)
   const [overviewStrategy, setOverviewStrategy] = useState<BacktestStrategy>('oversold_rebound')
   const [initialCapital, setInitialCapital] = useState('100000')
   const [costRate, setCostRate] = useState('0.001')
@@ -692,7 +719,21 @@ function App() {
     setBusy('backtest')
     setError('')
     setNotice('')
+    setBacktestResult(null)
+    setMtfAdvice(null)
     try {
+      if (backtestStrategy === 'ashare_mtf') {
+        const params = new URLSearchParams({
+          symbol: selectedSymbol,
+          initial_capital: initialCapital,
+        })
+        const result = await request<MtfAdvice>(`/api/strategy/ashare-mtf?${params}`)
+        setMtfAdvice(result)
+        setNotice(
+          `多周期分析完成：${result.title}；分钟线为按需获取，板块及公告风险仍需人工核验。`,
+        )
+        return
+      }
       const params = new URLSearchParams({
         symbol: selectedSymbol,
         strategy: backtestStrategy,
@@ -705,6 +746,7 @@ function App() {
       setNotice('回测完成')
     } catch (cause) {
       setBacktestResult(null)
+      setMtfAdvice(null)
       setError(cause instanceof Error ? cause.message : '回测失败')
     } finally {
       setBusy(null)
@@ -720,6 +762,7 @@ function App() {
     setError('')
     setNotice('')
     setOverviewAnalysis(null)
+    setOverviewMtfAdvice(null)
     try {
       const syncWindow = closedDailyEndDateKey()
       let syncResult = closedDailySyncs.current.get(selectedSymbol)?.window === syncWindow
@@ -747,6 +790,21 @@ function App() {
         throw new Error('同步结果缺少最新行情日期，无法生成今日操作参考')
       }
 
+      if (overviewStrategy === 'ashare_mtf') {
+        const params = new URLSearchParams({
+          symbol: selectedSymbol,
+          initial_capital: initialCapital,
+        })
+        const result = await request<MtfAdvice>(`/api/strategy/ashare-mtf?${params}`)
+        setOverviewMtfAdvice(result)
+        const sourceLabel = syncResult.data_source === 'tencent' ? '腾讯备用源' : '东方财富'
+        setNotice(
+          `分析完成：日线已更新至${syncResult.latest_date}（${sourceLabel}）；${result.title}。`
+          + '板块及公告风险仍需人工核验。',
+        )
+        return
+      }
+
       const params = new URLSearchParams({
         symbol: selectedSymbol,
         strategy: overviewStrategy,
@@ -765,6 +823,7 @@ function App() {
         : ''
       setNotice(`分析完成：行情已更新至${syncResult.latest_date}（${sourceLabel}），${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}${indexWarning}`)
     } catch (cause) {
+      setOverviewMtfAdvice(null)
       setError(cause instanceof Error ? cause.message : '策略分析失败')
     } finally {
       setBusy(null)
@@ -1085,9 +1144,14 @@ function App() {
                 stockName={selectedStock?.name ?? null}
                 strategy={overviewStrategy}
                 result={overviewAnalysis?.symbol === selectedSymbol && overviewAnalysis.strategy === overviewStrategy ? overviewAnalysis : null}
+                mtfAdvice={overviewMtfAdvice?.symbol === selectedSymbol && overviewStrategy === 'ashare_mtf' ? overviewMtfAdvice : null}
                 busy={busy === 'overview-analysis'}
                 disabled={busy !== null || !selectedSymbol}
-                onStrategyChange={setOverviewStrategy}
+                onStrategyChange={(strategy) => {
+                  setOverviewStrategy(strategy)
+                  setOverviewAnalysis(null)
+                  setOverviewMtfAdvice(null)
+                }}
                 onAnalyze={() => void analyzeOverviewStrategy()}
               />
 
@@ -1151,8 +1215,9 @@ function App() {
           {view === 'backtest' && (
             <BacktestView
               result={backtestResult}
+              mtfAdvice={mtfAdvice}
               symbol={selectedSymbol}
-                      strategy={backtestStrategy}
+              strategy={backtestStrategy}
               capital={initialCapital}
               costRate={costRate}
               entryScoreThreshold={entryScoreThreshold}
@@ -1164,6 +1229,7 @@ function App() {
               onStrategyChange={(strategy) => {
                 setBacktestStrategy(strategy)
                 setBacktestResult(null)
+                setMtfAdvice(null)
               }}
               onCostRateChange={setCostRate}
               onEntryScoreThresholdChange={setEntryScoreThreshold}
@@ -1459,12 +1525,12 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
 
 function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThreshold, managedStockCount, busy, onStrategyChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRun, onSelectStock }: {
   result: StrategyPoolResult | null
-  strategy: BacktestStrategy
+  strategy: DailyStrategy
   entryScoreThreshold: string
   exitScoreThreshold: string
   managedStockCount: number
   busy: boolean
-  onStrategyChange: (value: BacktestStrategy) => void
+  onStrategyChange: (value: DailyStrategy) => void
   onEntryScoreThresholdChange: (value: string) => void
   onExitScoreThresholdChange: (value: string) => void
   onRun: () => void
@@ -1480,7 +1546,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
       <section className="toolbar-panel strategy-pool-toolbar">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
-          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
             <div className="pool-thresholds">
               <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
@@ -1593,11 +1659,12 @@ function SyncSummary({ results }: { results: SyncResult[] }) {
   )
 }
 
-function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, busy, disabled, onStrategyChange, onAnalyze }: {
+function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, mtfAdvice, busy, disabled, onStrategyChange, onAnalyze }: {
   symbol: string
   stockName: string | null
   strategy: BacktestStrategy
   result: BacktestResult | null
+  mtfAdvice: MtfAdvice | null
   busy: boolean
   disabled: boolean
   onStrategyChange: (value: BacktestStrategy) => void
@@ -1612,12 +1679,14 @@ function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, busy, d
         <div className="panel-heading">
           <div><h3>近期买卖点分析</h3><p>{symbol ? `${symbol} · ${stockName ?? '未命名'}` : '请先选择股票'}</p></div>
           <div className="overview-analysis-actions">
-            <label>分析策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
+            <label>分析策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option><option value="ashare_mtf">多周期共振交易</option></select></label>
             <button className="button button-primary" onClick={onAnalyze} disabled={disabled}><Icon name="chart" />{busy ? '更新行情并分析中…' : '分析买卖点'}</button>
           </div>
         </div>
       </section>
-      {result && data.length > 1 ? (
+      {strategy === 'ashare_mtf' ? (
+        <MtfAdvicePanel advice={mtfAdvice} />
+      ) : result && data.length > 1 ? (
         <>
           {result.today_advice && <TodayAdviceCard advice={result.today_advice} />}
           <BacktestChart data={recentWindow} title="近期价格与买卖点（最多120个交易日）" />
@@ -1673,10 +1742,11 @@ function TodayAdviceCard({ advice }: { advice: TodayAdvice }) {
   )
 }
 
-function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onStrategyChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
+function BacktestView({ result, mtfAdvice, symbol, strategy, capital, costRate, entryScoreThreshold, exitScoreThreshold, busy, recommendationBusy, exportBusy, onCapitalChange, onStrategyChange, onCostRateChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRecommend, onExport, onRun }: {
   result: BacktestResult | null
+  mtfAdvice: MtfAdvice | null
   symbol: string
-  strategy: 'score_threshold' | 'oversold_rebound'
+  strategy: BacktestStrategy
   capital: string
   costRate: string
   entryScoreThreshold: string
@@ -1696,22 +1766,24 @@ function BacktestView({ result, symbol, strategy, capital, costRate, entryScoreT
   return (
     <>
       <section className="panel backtest-controls">
-        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>回测参数</h3><p>{strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
+        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>{strategy === 'ashare_mtf' ? '多周期分析参数' : '回测参数'}</h3><p>{strategy === 'ashare_mtf' ? '按需获取最新60M/15M行情，计算1D + 60M + 15M共振信号，不生成历史回测收益。' : strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
         <div className="control-fields">
-          <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as 'score_threshold' | 'oversold_rebound')}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option></select></label>
+          <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option><option value="ashare_mtf">多周期共振交易</option></select></label>
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
           {strategy === 'score_threshold' ? <>
             <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
             <label>买入评分阈值<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
             <label>卖出评分阈值<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
             <button className="button button-ghost" onClick={onRecommend} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{recommendationBusy ? '寻优中…' : '推荐条件'}</button>
-          </> : <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span>}
-          <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? '回测计算中…' : '运行回测'}</button>
+          </> : strategy === 'oversold_rebound' ? <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span> : <span className="backtest-cost-note">分钟行情按需获取 · 信号不自动下单</span>}
+          <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? (strategy === 'ashare_mtf' ? '分析中…' : '回测计算中…') : strategy === 'ashare_mtf' ? '运行多周期分析' : '运行回测'}</button>
         </div>
-        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : <><span>入场</span>布林下轨 + KDJ + MACD + 缩量 <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损 <i /> <span>基本面过滤</span>待外部数据接入</>}</div>
+        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : strategy === 'ashare_mtf' ? <><span>周期</span>日线 + 60M + 15M <i /> <span>入场</span>大盘/趋势/缩量回调/15M确认 <i /> <span>批量筛选</span>不调用分钟行情</> : <><span>入场</span>布林下轨 + KDJ + MACD + 缩量 <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损 <i /> <span>基本面过滤</span>待外部数据接入</>}</div>
       </section>
 
-      {result ? (
+      {strategy === 'ashare_mtf' ? (
+        <MtfAdvicePanel advice={mtfAdvice} />
+      ) : result ? (
         <>
           <section className="backtest-summary">
             <BacktestStat label="总收益金额" value={`${result.total_return_pct >= 0 ? '+' : '-'}${formatMoney(Math.abs(result.ending_equity - result.initial_capital))}`} detail={`${result.total_return_pct >= 0 ? '+' : ''}${formatNumber(result.total_return_pct)}% · ${formatMoney(result.initial_capital)} → ${formatMoney(result.ending_equity)}`} tone={result.total_return_pct >= 0 ? 'positive' : 'negative'} />
@@ -1788,6 +1860,46 @@ function BacktestChart({ data, title = '布林带与交易信号' }: { data: Bac
         </svg>
         <div className="chart-legend"><span><i className="legend-close" />收盘价</span>{data.some((point) => point.mb !== null) && <><span><i className="legend-band" />布林上/下轨</span><span><i className="legend-mid" />中轨</span></>}<span><i className="legend-buy" />买入成交</span><span><i className="legend-sell" />卖出成交</span></div>
       </div>
+    </section>
+  )
+}
+
+function MtfAdvicePanel({ advice }: { advice: MtfAdvice | null }) {
+  if (!advice) {
+    return (
+      <div className="empty-backtest">
+        <div className="empty-chart"><Icon name="chart" /></div>
+        <h3>运行一次多周期分析</h3>
+        <p>分析使用本地日线和按需获取的分钟线；首次使用前请先同步至少60个交易日日线。</p>
+      </div>
+    )
+  }
+
+  return (
+    <section className="panel today-advice">
+      <div className="today-advice-heading">
+        <strong>{advice.title}</strong>
+        <span>{advice.symbol} · {advice.signal_date} · 收盘 {formatNumber(advice.close, 3)}</span>
+      </div>
+      <p>{advice.detail}</p>
+      <div className="today-advice-meta">
+        <span>日线缓存至 {advice.daily_data_date}</span>
+        <span>已用K线：日线 {advice.timeframes.daily_bars} / 60M {advice.timeframes.hourly_bars} / 15M {advice.timeframes.quarter_hour_bars}</span>
+        <span>持仓 {formatNumber(advice.position_quantity, 0)} 股</span>
+        {advice.suggested_quantity > 0 && <span>人工前置核验通过后参考试探仓 {formatNumber(advice.suggested_quantity, 0)} 股</span>}
+      </div>
+      <div className="today-advice-checks">
+        {advice.checks.map((check) => (
+          <div
+            className={`advice-check ${check.passed === null ? 'informational' : check.passed ? 'passed' : 'failed'}`}
+            key={check.name}
+          >
+            <strong><span>{check.name}</span><i>{check.passed === null ? '待核验' : check.passed ? '通过' : '未通过'}</i></strong>
+            <span>{check.description}</span>
+          </div>
+        ))}
+      </div>
+      <small>{advice.data_warning} {advice.execution}</small>
     </section>
   )
 }

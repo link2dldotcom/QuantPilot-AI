@@ -1,8 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 import logging
 from app.data_provider import (
     fetch_active_sectors,
     fetch_daily_bars,
+    fetch_intraday_bars,
     fetch_market_index_bars,
     fetch_main_board_chinext_stocks,
     fetch_sector_constituents,
@@ -25,6 +27,8 @@ from app.repository import (
     add_scored_stocks_to_management,
 )
 from app.config import settings
+from app.data_provider import CHINA_TIMEZONE
+from app.mtf_strategy import evaluate_ashare_mtf
 from app.backtest import (
     ENTRY_SCORE,
     EXIT_SCORE,
@@ -404,6 +408,54 @@ def backtest_symbol(
         "stock_name": stock.name if stock else None,
         **result,
     }
+
+
+def analyze_ashare_mtf_symbol(
+    db,
+    symbol: str,
+    initial_capital: float = 100_000,
+):
+    """Fetch recent minute bars on demand and evaluate the latest MTF setup."""
+    daily_bars = load_bars(db, symbol)
+    if daily_bars.empty:
+        raise ValueError(f"No stored daily bars for {symbol}; sync data first")
+
+    now = datetime.now(CHINA_TIMEZONE)
+    hourly_start = (now - timedelta(days=180)).strftime("%Y-%m-%d 09:30:00")
+    quarter_start = (now - timedelta(days=45)).strftime("%Y-%m-%d 09:30:00")
+    hourly_bars = fetch_intraday_bars(
+        symbol,
+        "60",
+        start_date=hourly_start,
+        end_date=now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    quarter_hour_bars = fetch_intraday_bars(
+        symbol,
+        "15",
+        start_date=quarter_start,
+        end_date=now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    stock = db.get(Stock, symbol)
+    result = evaluate_ashare_mtf(
+        daily_bars,
+        hourly_bars,
+        quarter_hour_bars,
+        load_market_index_bars(db, BENCHMARK_INDEX_CODE),
+        now=now,
+        position_quantity=stock.quantity if stock else 0,
+        initial_capital=initial_capital,
+    )
+    result.update(
+        {
+            "symbol": symbol,
+            "stock_name": stock.name if stock else None,
+            "daily_data_date": str(daily_bars.iloc[-1]["trade_date"]),
+            "intraday_data_source": (
+                f'{hourly_bars.attrs.get("data_source", "unknown")}'
+            ),
+        }
+    )
+    return result
 
 
 def recommend_backtest_symbol(

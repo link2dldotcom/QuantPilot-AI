@@ -135,6 +135,57 @@ def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
         data_provider.fetch_daily_bars("300043", "20250101", "20250131")
 
 
+def test_fetch_intraday_bars_normalizes_eastmoney_minutes(monkeypatch):
+    received = {}
+
+    def fake_intraday_history(**kwargs):
+        received.update(kwargs)
+        return pd.DataFrame(
+            {
+                "时间": ["2025-01-02 09:45:00", "2025-01-02 09:30:00"],
+                "开盘": ["10.1", "10.0"],
+                "收盘": ["10.2", "10.1"],
+                "最高": ["10.3", "10.2"],
+                "最低": ["10.0", "9.9"],
+                "成交量": ["200", "100"],
+                "成交额": ["2040", "1010"],
+            }
+        )
+
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_min_em",
+        fake_intraday_history,
+    )
+
+    result = data_provider.fetch_intraday_bars(
+        "600001",
+        "15",
+        "2025-01-01 09:30:00",
+        "2025-01-03 15:00:00",
+    )
+
+    assert received == {
+        "symbol": "600001",
+        "period": "15",
+        "start_date": "2025-01-01 09:30:00",
+        "end_date": "2025-01-03 15:00:00",
+        "adjust": data_provider.settings.akshare_adjust,
+    }
+    assert result["trade_time"].tolist() == [
+        pd.Timestamp("2025-01-02 09:30:00"),
+        pd.Timestamp("2025-01-02 09:45:00"),
+    ]
+    assert result["volume"].tolist() == [100, 200]
+    assert result.attrs["period_minutes"] == 15
+    assert result.attrs["data_source"] == "eastmoney"
+
+
+def test_fetch_intraday_bars_rejects_unsupported_period():
+    with pytest.raises(ValueError, match="period must be"):
+        data_provider.fetch_intraday_bars("600001", "30")
+
+
 def test_push2_rate_limit_skips_other_eastmoney_calls_and_uses_tencent(monkeypatch):
     eastmoney_name_calls = []
     eastmoney_daily_calls = []

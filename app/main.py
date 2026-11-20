@@ -25,6 +25,7 @@ from app.services import (
     scan_universe,
     sync_symbol,
     sync_market_index,
+    analyze_ashare_mtf_symbol,
     backtest_symbol,
     recommend_backtest_symbol,
     screen_strategy_pool,
@@ -190,6 +191,23 @@ def backtest(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/strategy/ashare-mtf")
+def ashare_mtf_strategy(
+    symbol: str = Query(..., pattern=r"^\d{6}$"),
+    initial_capital: float = Query(100_000, gt=0),
+    db: Session = Depends(get_db),
+):
+    try:
+        return analyze_ashare_mtf_symbol(db, symbol, initial_capital)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"A-share MTF analysis failed: {exc}",
+        ) from exc
 
 
 @app.post(

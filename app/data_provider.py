@@ -153,6 +153,84 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
     )
 
 
+def fetch_intraday_bars(
+    symbol: str,
+    period: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Fetch normalized 15- or 60-minute A-share bars from Eastmoney."""
+    if period not in {"15", "60"}:
+        raise ValueError("period must be '15' or '60'")
+
+    current = datetime.now(CHINA_TIMEZONE)
+    start = start_date or (current - timedelta(days=180)).strftime("%Y-%m-%d 09:30:00")
+    end = end_date or current.strftime("%Y-%m-%d %H:%M:%S")
+    raw = _call_eastmoney(
+        lambda: ak.stock_zh_a_hist_min_em(
+            symbol=symbol,
+            period=period,
+            start_date=start,
+            end_date=end,
+            adjust=settings.akshare_adjust,
+        )
+    )
+    if raw is None or raw.empty:
+        raise ValueError(f"Eastmoney returned no {period}-minute bars for {symbol}")
+
+    column_map = {
+        "时间": "trade_time",
+        "开盘": "open",
+        "收盘": "close",
+        "最高": "high",
+        "最低": "low",
+        "成交量": "volume",
+        "成交额": "amount",
+    }
+    required = ("时间", "开盘", "收盘", "最高", "最低", "成交量")
+    missing = [column for column in required if column not in raw.columns]
+    if missing:
+        raise ValueError(
+            f"Eastmoney {period}-minute response missing columns: {missing}; "
+            f"received={list(raw.columns)}"
+        )
+
+    frame = raw.rename(columns=column_map).copy()
+    frame["trade_time"] = pd.to_datetime(frame["trade_time"], errors="coerce")
+    frame["trade_date"] = frame["trade_time"].dt.date
+    numeric_columns = ("open", "high", "low", "close", "volume", "amount")
+    for column in numeric_columns:
+        if column in frame.columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    if "amount" not in frame.columns:
+        frame["amount"] = None
+
+    frame = (
+        frame.dropna(
+            subset=["trade_time", "open", "high", "low", "close", "volume"]
+        )
+        .sort_values("trade_time")
+        .drop_duplicates("trade_time", keep="last")
+        .reset_index(drop=True)
+    )
+    if frame.empty:
+        raise ValueError(f"Eastmoney returned no valid {period}-minute bars for {symbol}")
+    frame.attrs["data_source"] = "eastmoney"
+    frame.attrs["period_minutes"] = int(period)
+    return frame[
+        [
+            "trade_time",
+            "trade_date",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "amount",
+        ]
+    ]
+
+
 def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
     if raw is None or raw.empty:
         raise ValueError("provider returned no daily bars")
