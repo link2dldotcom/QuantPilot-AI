@@ -2,66 +2,80 @@ from datetime import date
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app import data_provider, services
 from app.db import Base
-from app.models import DailyBar, Stock
+from app.models import Stock
 
 
-def test_fetch_active_sectors_combines_board_types_and_sorts_by_turnover(monkeypatch):
-    monkeypatch.setattr(
-        data_provider.ak,
-        "stock_board_industry_name_em",
-        lambda: pd.DataFrame(
+def test_fetch_industry_fund_flow_normalizes_immediate_data(monkeypatch):
+    observed = {}
+
+    def fake_industry_flow(symbol):
+        observed["symbol"] = symbol
+        return pd.DataFrame(
             {
-                "板块名称": ["行业A", "行业B"],
-                "板块代码": ["BK001", "BK002"],
-                "涨跌幅": [1.2, 2.4],
-                "换手率": [3.0, 1.0],
+                "序号": [1],
+                "行业": ["行业A"],
+                "行业指数": ["1234.5"],
+                "行业-涨跌幅": ["2.5%"],
+                "流入资金": ["100.2"],
+                "流出资金": ["80.1"],
+                "净额": ["20.1"],
+                "公司家数": ["50"],
+                "领涨股": ["000001"],
+                "领涨股-涨跌幅": ["9.9%"],
             }
-        ),
-    )
+        )
+
     monkeypatch.setattr(
-        data_provider.ak,
-        "stock_board_concept_name_em",
-        lambda: pd.DataFrame(
-            {
-                "板块名称": ["概念A"],
-                "板块代码": ["BK003"],
-                "涨跌幅": [4.1],
-                "换手率": [5.0],
-            }
-        ),
+        data_provider.ak, "stock_fund_flow_industry_ths", fake_industry_flow
     )
 
-    result = data_provider.fetch_active_sectors(limit=2)
+    result = data_provider.fetch_industry_fund_flow("1d")
 
-    assert [(item["type"], item["name"]) for item in result] == [
-        ("concept", "概念A"),
-        ("industry", "行业A"),
-    ]
+    assert observed["symbol"] == "即时"
+    assert result.iloc[0]["industry"] == "行业A"
+    assert result.iloc[0]["pct_change"] == 2.5
+    assert result.iloc[0]["net_inflow_yi"] == 20.1
+    assert result.iloc[0]["leading_stock"] == "000001"
 
 
-def test_fetch_sector_constituents_normalizes_and_deduplicates_codes(monkeypatch):
-    monkeypatch.setattr(
-        data_provider.ak,
-        "stock_board_industry_cons_em",
-        lambda symbol: pd.DataFrame(
+def test_fetch_industry_fund_flow_uses_period_columns_and_rejects_bad_period(
+    monkeypatch,
+):
+    observed = {}
+
+    def fake_industry_flow(symbol):
+        observed["symbol"] = symbol
+        return pd.DataFrame(
             {
-                "代码": ["300043", 43.0, "invalid"],
-                "名称": ["星辉娱乐", "示例股", "无效代码"],
+                "序号": [1],
+                "行业": ["行业A"],
+                "行业指数": [1234.5],
+                "阶段涨跌幅": ["-1.2%"],
+                "流入资金": ["--"],
+                "流出资金": ["5.0"],
+                "净额": ["-5.0"],
+                "公司家数": [50],
             }
-        ),
+        )
+
+    monkeypatch.setattr(
+        data_provider.ak, "stock_fund_flow_industry_ths", fake_industry_flow
     )
 
-    result = data_provider.fetch_sector_constituents("industry", "BK001")
+    result = data_provider.fetch_industry_fund_flow("5d")
 
-    assert result == [
-        {"symbol": "300043", "name": "星辉娱乐"},
-        {"symbol": "000043", "name": "示例股"},
-    ]
+    assert observed["symbol"] == "5日排行"
+    assert result.iloc[0]["pct_change"] == -1.2
+    assert result.iloc[0]["inflow_yi"] is None
+    assert result.iloc[0]["net_inflow_yi"] == -5.0
+    with pytest.raises(ValueError, match="Unsupported"):
+        data_provider.fetch_industry_fund_flow("2d")
 
 
 def test_fetch_stock_name_reads_company_short_name(monkeypatch):
@@ -207,86 +221,92 @@ def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch
         assert holding.quantity == 100
 
 
-def test_active_sector_ranking_scores_only_locally_cached_members(monkeypatch):
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine)
-
-    sectors = [
-        {
-            "type": "industry",
-            "name": "行业A",
-            "code": "BK001",
-            "pct_change": 1.0,
-            "turnover_rate": 5.0,
-        },
-        {
-            "type": "concept",
-            "name": "概念A",
-            "code": "BK002",
-            "pct_change": 2.0,
-            "turnover_rate": 4.0,
-        },
-    ]
-    constituents = {
-        "BK001": [
-            {"symbol": "300001", "name": "股票1"},
-            {"symbol": "300003", "name": "股票3"},
+def test_industry_rotation_review_merges_periods_and_classifies_rotation(
+    monkeypatch,
+):
+    rows_by_period = {
+        "1d": [
+            ("行业A", 0.8, 2.0),
+            ("行业B", -1.0, -3.0),
         ],
-        "BK002": [
-            {"symbol": "300001", "name": "股票1"},
-            {"symbol": "300002", "name": "股票2"},
+        "3d": [
+            ("行业A", 2.5, 6.0),
+            ("行业B", -2.0, -5.0),
+        ],
+        "5d": [
+            ("行业A", 4.0, 8.0),
+            ("行业B", -1.5, -4.0),
+        ],
+        "10d": [
+            ("行业A", 1.0, 10.0),
+            ("行业B", 3.0, 2.0),
+        ],
+        "20d": [
+            ("行业A", -3.0, 15.0),
+            ("行业B", 7.0, 4.0),
         ],
     }
-    monkeypatch.setattr(services, "fetch_active_sectors", lambda limit: sectors[:limit])
-    monkeypatch.setattr(
-        services,
-        "fetch_sector_constituents",
-        lambda sector_type, code: constituents[code],
-    )
 
-    def fake_score_cached_symbol(db, symbol, name):
-        return {
-            "symbol": symbol,
-            "name": name,
-            "status": "ok",
-            "total_score": 80 if symbol == "300001" else 70,
-            "signal": "watch",
-            "trade_date": "2025-01-02",
-            "close": 10.0,
-            "available_factors_weight_pct": 100,
-            "patterns": [],
-        }
-
-    monkeypatch.setattr(services, "score_cached_symbol", fake_score_cached_symbol)
-
-    with Session(engine) as db:
-        db.add_all(
+    def fake_fetch_industry_fund_flow(period):
+        return pd.DataFrame(
             [
-                DailyBar(
-                    symbol=symbol,
-                    trade_date=date(2025, 1, 2),
-                    open=10,
-                    high=11,
-                    low=9,
-                    close=10,
-                    volume=1000,
-                )
-                for symbol in ("300001", "300003")
+                {
+                    "rank": index + 1,
+                    "industry": name,
+                    "industry_index": 1000.0,
+                    "pct_change": change,
+                    "inflow_yi": net + 10,
+                    "outflow_yi": 10.0,
+                    "net_inflow_yi": net,
+                    "company_count": 40,
+                    "leading_stock": "000001" if period == "1d" else None,
+                    "leading_stock_pct_change": 9.0 if period == "1d" else None,
+                }
+                for index, (name, change, net) in enumerate(rows_by_period[period])
             ]
         )
-        db.commit()
 
-        result = services.active_sector_top_stocks(db, limit=1, sector_limit=2)
+    monkeypatch.setattr(
+        services, "fetch_industry_fund_flow", fake_fetch_industry_fund_flow
+    )
 
-    assert result["candidate_count"] == 3
-    assert result["scored_count"] == 2
-    assert result["qualified_count"] == 1
-    assert result["uncached_count"] == 1
-    assert result["stocks"][0]["symbol"] == "300001"
-    assert result["stocks"][0]["total_score"] > 70
-    assert all(stock["total_score"] > 70 for stock in result["stocks"])
-    assert len(result["stocks"][0]["sectors"]) == 2
-    assert [sector["cached_count"] for sector in result["sectors"]] == [2, 1]
+    result = services.industry_rotation_review()
+    industries = {item["industry"]: item for item in result["industries"]}
+
+    assert result["data_source"] == "同花顺行业资金流"
+    assert result["industry_count"] == 2
+    assert all(status["available"] for status in result["period_status"].values())
+    assert industries["行业A"]["periods"]["3d"]["net_inflow_yi"] == 6.0
+    assert industries["行业A"]["rotation_signal"] == "短期转强"
+    assert industries["行业A"]["flow_signal"] == "持续净流入"
+    assert industries["行业B"]["rotation_signal"] == "短期转弱"
+    assert industries["行业B"]["flow_signal"] == "近期净流出"
+
+
+def test_industry_rotation_review_exposes_unavailable_period(monkeypatch):
+    def fake_fetch_industry_fund_flow(period):
+        if period == "10d":
+            raise RuntimeError("provider unavailable")
+        return pd.DataFrame(
+            [
+                {
+                    "rank": 1,
+                    "industry": "行业A",
+                    "pct_change": 1.0,
+                    "net_inflow_yi": 2.0,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(
+        services, "fetch_industry_fund_flow", fake_fetch_industry_fund_flow
+    )
+
+    result = services.industry_rotation_review()
+
+    assert result["period_status"]["10d"]["available"] is False
+    assert result["period_status"]["10d"]["error"] == "provider unavailable"
+    assert result["industries"][0]["periods"]["3d"]["pct_change"] == 1.0
 
 
 def test_cached_sector_score_does_not_persist_scan_but_regular_scan_does(monkeypatch):

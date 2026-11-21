@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'stocks'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'board-stocks' | 'backtest' | 'stocks'
 type DailyStrategy = 'score_threshold' | 'oversold_rebound'
 type BacktestStrategy = DailyStrategy | 'ashare_mtf'
-type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'active-sectors' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
+type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -182,40 +182,40 @@ type SyncResult = {
   message?: string
 }
 
-type ActiveSector = {
-  type: 'industry' | 'concept'
-  name: string
+type RotationPeriod = '1d' | '3d' | '5d' | '10d' | '20d'
+
+type IndustryFlowMetrics = {
+  rank: number | null
   pct_change: number | null
-  turnover_rate: number
-  constituent_count: number
-  cached_count: number
-  scored_count: number
+  inflow_yi: number | null
+  outflow_yi: number | null
+  net_inflow_yi: number | null
 }
 
-type ActiveSectorStock = {
-  symbol: string
-  name: string | null
-  sectors: { type: 'industry' | 'concept'; name: string }[]
-  trade_date: string
-  close: number
-  total_score: number
-  signal: string
-  available_factors_weight_pct: number
-  patterns: string[]
+type IndustryRotation = {
+  industry: string
+  industry_index: number | null
+  company_count: number | null
+  leading_stock: string | null
+  leading_stock_pct_change: number | null
+  periods: Partial<Record<RotationPeriod, IndustryFlowMetrics>>
+  rotation_signal: string
+  flow_signal: string
 }
 
-type ActiveSectorResult = {
-  limit: number
-  sector_limit: number
-  minimum_score_exclusive: number
-  data_scope: string
-  candidate_count: number
-  scored_count: number
-  qualified_count: number
-  uncached_count: number
-  insufficient_history_count: number
-  sectors: ActiveSector[]
-  stocks: ActiveSectorStock[]
+type IndustryRotationResult = {
+  as_of_date: string
+  data_source: string
+  flow_unit: string
+  period_options: { key: RotationPeriod; label: string }[]
+  period_status: Record<RotationPeriod, {
+    label: string
+    available: boolean
+    industry_count: number
+    error: string | null
+  }>
+  industry_count: number
+  industries: IndustryRotation[]
 }
 
 type BoardRankStock = {
@@ -440,7 +440,7 @@ function App() {
   const [poolStrategy, setPoolStrategy] = useState<DailyStrategy>('oversold_rebound')
   const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState('65')
   const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState('50')
-  const [activeSectorResult, setActiveSectorResult] = useState<ActiveSectorResult | null>(null)
+  const [industryRotationResult, setIndustryRotationResult] = useState<IndustryRotationResult | null>(null)
   const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(loadBoardRankingResult)
   const closedDailySyncs = useRef(new Map<string, { window: string; result: SyncResult }>())
   const [selectedSymbol, setSelectedSymbol] = useState('')
@@ -609,17 +609,18 @@ function App() {
     }
   }
 
-  async function runActiveSectorRanking() {
-    setBusy('active-sectors')
+  async function runIndustryRotationReview() {
+    setBusy('industry-rotation')
     setError('')
     setNotice('')
-    setActiveSectorResult(null)
+    setIndustryRotationResult(null)
     try {
-      const result = await request<ActiveSectorResult>('/api/active-sector-top-stocks')
-      setActiveSectorResult(result)
-      setNotice(`已完成活跃板块排行，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票`)
+      const result = await request<IndustryRotationResult>('/api/industry-rotation-review')
+      setIndustryRotationResult(result)
+      const availablePeriods = Object.values(result.period_status).filter((period) => period.available).length
+      setNotice(`行业轮动复盘完成：${result.industry_count} 个行业，${availablePeriods}/${result.period_options.length} 个周期有数据`)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '活跃板块排行失败')
+      setError(cause instanceof Error ? cause.message : '行业轮动复盘失败')
     } finally {
       setBusy(null)
     }
@@ -1017,7 +1018,7 @@ function App() {
     { id: 'overview', label: '总览', icon: 'grid' },
     { id: 'scan', label: '策略扫描', icon: 'scan' },
     { id: 'strategy-pool', label: '股票池筛选', icon: 'chart' },
-    { id: 'active-sectors', label: '活跃板块', icon: 'chart' },
+    { id: 'industry-rotation', label: '行业轮动', icon: 'chart' },
     { id: 'board-stocks', label: '高分选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
@@ -1027,7 +1028,7 @@ function App() {
     overview: { eyebrow: '研究工作台', title: '量化研究总览', description: '观察策略信号、评分结构与最近执行结果。' },
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
     'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，依据本地已缓存日线查看操作信号。' },
-    'active-sectors': { eyebrow: '板块排行', title: '活跃板块评分', description: '按板块换手率筛选活跃行业与概念板块，并对已有日线的成分股评分。' },
+    'industry-rotation': { eyebrow: '行业复盘', title: '行业板块轮动与资金流向', description: '对照即时及 3/5/10/20 日行业涨跌和净流向，观察行业强弱与资金变化。' },
     'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
@@ -1195,11 +1196,11 @@ function App() {
             />
           )}
 
-          {view === 'active-sectors' && (
-            <ActiveSectorRanking
-              result={activeSectorResult}
-              busy={busy === 'active-sectors'}
-              onRun={() => void runActiveSectorRanking()}
+          {view === 'industry-rotation' && (
+            <IndustryRotationReview
+              result={industryRotationResult}
+              busy={busy === 'industry-rotation'}
+              onRun={() => void runIndustryRotationReview()}
             />
           )}
 
@@ -1312,68 +1313,149 @@ function App() {
   )
 }
 
-function ActiveSectorRanking({ result, busy, onRun }: {
-  result: ActiveSectorResult | null
+function IndustryRotationReview({ result, busy, onRun }: {
+  result: IndustryRotationResult | null
   busy: boolean
   onRun: () => void
 }) {
+  const [period, setPeriod] = useState<RotationPeriod>('3d')
+  const [sortBy, setSortBy] = useState<'net_inflow_yi' | 'pct_change'>('net_inflow_yi')
+  const periodStatus = result?.period_status[period]
+  const rows = useMemo(() => {
+    if (!result) return []
+    return [...result.industries].sort((left, right) => {
+      const leftValue = left.periods[period]?.[sortBy]
+      const rightValue = right.periods[period]?.[sortBy]
+      if (leftValue === null || leftValue === undefined) {
+        return rightValue === null || rightValue === undefined ? left.industry.localeCompare(right.industry) : 1
+      }
+      if (rightValue === null || rightValue === undefined) return -1
+      return rightValue - leftValue || left.industry.localeCompare(right.industry)
+    })
+  }, [result, period, sortBy])
+  const selectedMetrics = rows.map((industry) => industry.periods[period]).filter((metrics) => metrics !== undefined)
+  const positiveFlowCount = selectedMetrics.filter((metrics) => (metrics.net_inflow_yi ?? 0) > 0).length
+  const risingIndustryCount = selectedMetrics.filter((metrics) => (metrics.pct_change ?? 0) > 0).length
+  const sustainedFlowCount = result?.industries.filter((industry) => industry.flow_signal === '持续净流入').length ?? 0
+  const unavailablePeriods = result?.period_options.filter((option) => !result.period_status[option.key].available) ?? []
+  const watchSectors = useMemo(() => {
+    if (!result) return []
+    return result.industries
+      .filter((industry) => (
+        (industry.periods['3d']?.pct_change ?? 0) > 0
+        && (industry.periods['3d']?.net_inflow_yi ?? 0) > 0
+        && (industry.periods['5d']?.pct_change ?? 0) > 0
+        && (industry.periods['5d']?.net_inflow_yi ?? 0) > 0
+      ))
+      .sort((left, right) => (
+        (right.periods['5d']?.net_inflow_yi ?? 0)
+        - (left.periods['5d']?.net_inflow_yi ?? 0)
+      ))
+      .slice(0, 5)
+  }, [result])
+
   return (
     <>
       <section className="toolbar-panel">
-        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><strong>活跃板块评分排行</strong><p>行业与概念板块按当日换手率排序，取前5个板块。</p></div></div>
-        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '计算中…' : '刷新板块排行'}</button>
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><strong>行业轮动与资金流向复盘</strong><p>对照即时及多周期行业涨跌与资金净额，观察短中期强弱变化。</p></div></div>
+        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '获取中…' : '刷新行业复盘'}</button>
       </section>
 
       {result ? (
         <>
           <section className="stats-grid">
-            <StatCard label="活跃板块" value={String(result.sectors.length).padStart(2, '0')} detail="行业与概念板块合并排名" icon="chart" tone="violet" />
-            <StatCard label="成分股样本" value={String(result.candidate_count)} detail="去重后的活跃板块成分" icon="stocks" tone="blue" />
-            <StatCard label={`评分大于${result.minimum_score_exclusive}`} value={String(result.qualified_count)} detail={`最高返回${result.limit}只`} icon="scan" tone="green" />
-            <StatCard label="行情不足" value={String(result.uncached_count + result.insufficient_history_count)} detail={`未缓存 ${result.uncached_count} · 历史不足 ${result.insufficient_history_count}`} icon="sync" tone="amber" />
+            <StatCard label="行业样本" value={String(result.industry_count)} detail={`查询日 ${result.as_of_date} · ${periodStatus?.label ?? ''}`} icon="chart" tone="violet" />
+            <StatCard label="净流入行业" value={String(positiveFlowCount)} detail={`${periodStatus?.label ?? ''}净额为正`} icon="stocks" tone="blue" />
+            <StatCard label="上涨行业" value={String(risingIndustryCount)} detail={`${periodStatus?.label ?? ''}阶段涨幅为正`} icon="scan" tone="green" />
+            <StatCard label="持续净流入" value={String(sustainedFlowCount)} detail="3日和20日净额均为正" icon="sync" tone="amber" />
           </section>
+          {unavailablePeriods.length > 0 && (
+            <div className="rotation-warning">
+              暂不可用周期：{unavailablePeriods.map((option) => `${option.label}（${result.period_status[option.key].error}）`).join('；')}
+            </div>
+          )}
 
-          <section className="panel active-sector-panel">
-            <PanelHeading title="当前活跃板块" subtitle="以板块换手率从高到低排序；涨跌幅用于并列排序" />
-            <div className="active-sector-list">
-              {result.sectors.map((sector) => (
-                <article className="active-sector-card" key={`${sector.type}-${sector.name}`}>
-                  <div><span className="group-pill">{sector.type === 'industry' ? '行业' : '概念'}</span><strong>{sector.name}</strong></div>
-                  <span>换手 {formatNumber(sector.turnover_rate)}%</span>
-                  <span className={sector.pct_change !== null && sector.pct_change >= 0 ? 'text-positive' : 'text-negative'}>涨跌 {formatNumber(sector.pct_change)}%</span>
-                  <small>成分 {sector.constituent_count} · 本地缓存 {sector.cached_count} · 有效评分 {sector.scored_count}</small>
+          <section className="panel rotation-attention-panel">
+            <PanelHeading title="值得关注的板块" subtitle="筛选近 3 日和 5 日涨幅、净流入均为正的行业，按 5 日净流入排序" />
+            <div className="rotation-attention-list">
+              {watchSectors.map((industry) => (
+                <article className="rotation-attention-card" key={industry.industry}>
+                  <strong>{industry.industry}</strong>
+                  <span>
+                    3日涨幅 +{formatNumber(industry.periods['3d']?.pct_change)}%
+                    · 净流入 +{formatNumber(industry.periods['3d']?.net_inflow_yi)} 亿
+                  </span>
+                  <span>
+                    5日涨幅 +{formatNumber(industry.periods['5d']?.pct_change)}%
+                    · 净流入 +{formatNumber(industry.periods['5d']?.net_inflow_yi)} 亿
+                  </span>
                 </article>
               ))}
+              {watchSectors.length === 0 && (
+                <p className="rotation-attention-empty">当前没有同时满足条件的行业。</p>
+              )}
             </div>
+            <div className="table-footnote">这是基于近期涨幅与资金净流入的观察名单，不代表买入建议。</div>
           </section>
 
           <section className="panel active-sector-panel">
-            <PanelHeading title={`评分大于70的前${result.limit}名`} subtitle="复用策略扫描评分模型，严格筛选总分 > 70 后降序排列" />
+            <PanelHeading title="多周期行业轮动" subtitle={`${result.data_source} · 净额单位 ${result.flow_unit} · 轮动标签仅描述涨跌与资金变化`} />
+            <div className="rotation-controls">
+              <div className="rotation-period-tabs" role="tablist" aria-label="复盘周期">
+                {result.period_options.map((option) => (
+                  <button
+                    type="button"
+                    className={`rotation-period-tab ${period === option.key ? 'selected' : ''}`}
+                    key={option.key}
+                    onClick={() => setPeriod(option.key)}
+                    aria-pressed={period === option.key}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="rotation-sort-tabs" aria-label="排序方式">
+                <button type="button" className={sortBy === 'net_inflow_yi' ? 'selected' : ''} onClick={() => setSortBy('net_inflow_yi')}>按净流入</button>
+                <button type="button" className={sortBy === 'pct_change' ? 'selected' : ''} onClick={() => setSortBy('pct_change')}>按涨幅</button>
+              </div>
+            </div>
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>排名</th><th>股票</th><th>所属活跃板块</th><th>评分</th><th>信号</th><th>覆盖率</th><th>形态提示</th><th>日期</th></tr></thead>
+                <thead><tr><th>排名</th><th>行业</th><th>阶段涨跌</th><th>主力净额</th><th>流入 / 流出</th><th>资金状态(3/20日)</th><th>轮动状态(3/20日)</th><th>领涨股</th></tr></thead>
                 <tbody>
-                  {result.stocks.map((stock, index) => (
-                    <tr key={stock.symbol}>
-                      <td className="date-cell">{index + 1}</td>
-                      <td><div className="stock-link"><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></div></td>
-                      <td><div className="pattern-list">{stock.sectors.map((sector) => <span className="pattern-pill" key={`${sector.type}-${sector.name}`}>{sector.name}</span>)}</div></td>
-                      <td><ScoreBadge score={stock.total_score} /></td>
-                      <td><span className={`signal-pill ${stock.signal}`}>{signalLabel(stock.signal)}</span></td>
-                      <td><span className={`coverage ${stock.available_factors_weight_pct === 100 ? 'full' : ''}`}>{formatNumber(stock.available_factors_weight_pct, 0)}%</span></td>
-                      <td><div className="pattern-list">{stock.patterns.length > 0 ? stock.patterns.slice(0, 2).map((pattern) => <span className="pattern-pill" key={pattern}>{pattern}</span>) : <span className="muted">—</span>}</div></td>
-                      <td className="date-cell">{stock.trade_date}</td>
-                    </tr>
-                  ))}
-                  {result.stocks.length === 0 && <tr><td colSpan={8}><EmptyState title="暂无评分大于70的股票" detail="请先检查活跃板块成分股是否已同步足够的历史日线；符合分数阈值的股票不足时不会补入低分股票。" /></td></tr>}
+                  {rows.map((industry, index) => {
+                    const metrics = industry.periods[period]
+                    const changeTone = metrics?.pct_change === null || metrics?.pct_change === undefined
+                      ? ''
+                      : metrics.pct_change >= 0 ? 'text-positive' : 'text-negative'
+                    const flowTone = metrics?.net_inflow_yi === null || metrics?.net_inflow_yi === undefined
+                      ? ''
+                      : metrics.net_inflow_yi >= 0 ? 'text-positive' : 'text-negative'
+                    const flowStateTone = industry.flow_signal.endsWith('净流入')
+                      ? 'positive'
+                      : industry.flow_signal.endsWith('净流出') ? 'negative' : ''
+                    return (
+                      <tr key={industry.industry}>
+                        <td className="date-cell">{index + 1}</td>
+                        <td><div className="stock-link"><strong>{industry.industry}</strong><span>成分 {formatNumber(industry.company_count, 0)}</span></div></td>
+                        <td className={changeTone}>{formatNumber(metrics?.pct_change)}%</td>
+                        <td className={flowTone}>{formatNumber(metrics?.net_inflow_yi)} 亿</td>
+                        <td><span className="rotation-flow-detail">+{formatNumber(metrics?.inflow_yi)} / -{formatNumber(metrics?.outflow_yi)} 亿</span></td>
+                        <td><span className={`rotation-state ${flowStateTone}`}>{industry.flow_signal}</span></td>
+                        <td><span className="rotation-state">{industry.rotation_signal}</span></td>
+                        <td>{industry.leading_stock ? <div className="stock-link"><strong>{industry.leading_stock}</strong><span className={(industry.leading_stock_pct_change ?? 0) >= 0 ? 'text-positive' : 'text-negative'}>{formatNumber(industry.leading_stock_pct_change)}%</span></div> : '—'}</td>
+                      </tr>
+                    )
+                  })}
+                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="当前周期没有可用行业数据" detail={periodStatus?.error ?? '请刷新数据后重试。'} /></td></tr>}
                 </tbody>
               </table>
             </div>
-            <div className="table-footnote">{result.data_scope}</div>
+            <div className="table-footnote">周期数据是同花顺行业排行的滚动统计快照，并非 BaoStock 行业指数逐日历史；正负方向仅作复盘参考，不构成投资建议。</div>
           </section>
         </>
       ) : (
-        <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>查找活跃板块中评分大于70的前十只股票</h3><p>刷新后获取当前行业与概念板块活跃度，并在本地已缓存的成分股中复用策略评分。只返回评分严格大于70的股票；未缓存股票不会自动批量下载行情。</p></div>
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>查看行业板块轮动和资金流向</h3><p>刷新后获取即时及 3/5/10/20 日行业涨跌、资金流入流出和净额，并按周期切换排序。</p></div>
       )}
     </>
   )
@@ -1718,7 +1800,7 @@ function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, mtfAdvi
 function TodayAdviceCard({ advice }: { advice: TodayAdvice }) {
   return (
     <section className={`today-advice action-${advice.action}`}>
-      <div className="today-advice-heading"><span>今日操作参考</span><strong>{advice.title}</strong></div>
+      <div className="today-advice-heading"><span>今日操作参考：</span><strong>{advice.title}</strong></div>
       <p>{advice.detail}</p>
       {advice.checks.length > 0 && (
         <div className="today-advice-checks">

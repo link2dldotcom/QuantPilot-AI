@@ -22,6 +22,13 @@ COLUMN_MAP = {
 }
 
 CHINA_TIMEZONE = timezone(timedelta(hours=8))
+INDUSTRY_FLOW_PERIODS = {
+    "1d": "即时",
+    "3d": "3日排行",
+    "5d": "5日排行",
+    "10d": "10日排行",
+    "20d": "20日排行",
+}
 _EASTMONEY_COOLDOWN_SECONDS = (300, 600, 1200, 2400)
 _EASTMONEY_MIN_INTERVAL_SECONDS = 1.0
 _eastmoney_state_lock = threading.Lock()
@@ -725,101 +732,93 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
     return data, errors
 
 
-def fetch_active_sectors(limit: int = 5) -> list[dict]:
-    """Return the most active industry and concept boards by turnover rate."""
-    if limit < 1:
-        raise ValueError("limit must be positive")
+def _parse_industry_flow_number(value) -> float | None:
+    if value is None or pd.isna(value):
+        return None
+    text = str(value).strip().replace(",", "").replace("%", "")
+    for suffix in ("亿元", "亿"):
+        text = text.removesuffix(suffix)
+    if text in {"", "--", "-"}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
 
-    concept_loader = getattr(
-        ak.stock_board_concept_name_em,
-        "__globals__",
-        {},
-    ).get("__stock_board_concept_name_em")
-    clear_cache = getattr(concept_loader, "cache_clear", None)
-    if callable(clear_cache):
-        # AkShare caches this quote table for the process lifetime.
-        clear_cache()
 
-    board_sources = [
-        ("industry", ak.stock_board_industry_name_em),
-        ("concept", ak.stock_board_concept_name_em),
-    ]
-    boards = []
-    for sector_type, fetcher in board_sources:
-        frame = _call_eastmoney(fetcher)
-        if frame is None or frame.empty:
-            continue
-        required = {"板块名称", "板块代码", "涨跌幅", "换手率"}
-        missing = required.difference(frame.columns)
-        if missing:
-            raise ValueError(
-                f"{sector_type} board response missing columns: {sorted(missing)}"
-            )
+def fetch_industry_fund_flow(period: str) -> pd.DataFrame:
+    """Fetch normalized Tonghuashun industry returns and fund flows."""
+    if period not in INDUSTRY_FLOW_PERIODS:
+        raise ValueError(f"Unsupported industry fund-flow period: {period}")
 
-        data = frame[list(required)].copy()
-        data["换手率"] = pd.to_numeric(data["换手率"], errors="coerce")
-        data["涨跌幅"] = pd.to_numeric(data["涨跌幅"], errors="coerce")
-        data = data.dropna(subset=["板块名称", "板块代码", "换手率"])
-        for item in data.to_dict("records"):
-            boards.append(
-                {
-                    "type": sector_type,
-                    "name": str(item["板块名称"]),
-                    "code": str(item["板块代码"]),
-                    "pct_change": (
-                        None if pd.isna(item["涨跌幅"]) else float(item["涨跌幅"])
-                    ),
-                    "turnover_rate": float(item["换手率"]),
-                }
-            )
-
-    if not boards:
-        raise ValueError("No industry or concept board data with turnover rates")
-
-    boards.sort(
-        key=lambda board: (
-            board["turnover_rate"],
-            board["pct_change"] if board["pct_change"] is not None else float("-inf"),
-        ),
-        reverse=True,
+    raw = ak.stock_fund_flow_industry_ths(
+        symbol=INDUSTRY_FLOW_PERIODS[period]
     )
-    return boards[:limit]
+    if raw is None or raw.empty:
+        raise ValueError(f"Tonghuashun returned no industry flow data for {period}")
 
-
-def fetch_sector_constituents(sector_type: str, board_code: str) -> list[dict]:
-    """Fetch normalized stock codes and names for one AkShare board."""
-    if sector_type == "industry":
-        frame = _call_eastmoney(
-            lambda: ak.stock_board_industry_cons_em(symbol=board_code)
-        )
-    elif sector_type == "concept":
-        frame = _call_eastmoney(
-            lambda: ak.stock_board_concept_cons_em(symbol=board_code)
-        )
-    else:
-        raise ValueError(f"Unsupported sector type: {sector_type}")
-
-    if frame is None or frame.empty:
-        return []
-    required = {"代码", "名称"}
-    missing = required.difference(frame.columns)
+    change_column = "行业-涨跌幅" if period == "1d" else "阶段涨跌幅"
+    required = {
+        "序号",
+        "行业",
+        "行业指数",
+        change_column,
+        "流入资金",
+        "流出资金",
+        "净额",
+        "公司家数",
+    }
+    missing = required.difference(raw.columns)
     if missing:
         raise ValueError(
-            f"{sector_type} constituent response missing columns: {sorted(missing)}"
+            f"Tonghuashun industry flow response missing columns: {sorted(missing)}"
         )
 
-    constituents = []
-    for item in frame[["代码", "名称"]].dropna(subset=["代码"]).to_dict("records"):
-        symbol = str(item["代码"]).strip()
-        if symbol.endswith(".0"):
-            symbol = symbol[:-2]
-        if not symbol.isdigit():
-            continue
-        constituents.append(
-            {
-                "symbol": symbol.zfill(6),
-                "name": None if pd.isna(item["名称"]) else str(item["名称"]),
-            }
-        )
-
-    return list({item["symbol"]: item for item in constituents}.values())
+    data = raw.rename(
+        columns={
+            "序号": "rank",
+            "行业": "industry",
+            "行业指数": "industry_index",
+            change_column: "pct_change",
+            "流入资金": "inflow_yi",
+            "流出资金": "outflow_yi",
+            "净额": "net_inflow_yi",
+            "公司家数": "company_count",
+            "领涨股": "leading_stock",
+            "领涨股-涨跌幅": "leading_stock_pct_change",
+        }
+    ).copy()
+    numeric_columns = (
+        "rank",
+        "industry_index",
+        "pct_change",
+        "inflow_yi",
+        "outflow_yi",
+        "net_inflow_yi",
+        "company_count",
+        "leading_stock_pct_change",
+    )
+    for column in numeric_columns:
+        if column in data:
+            data[column] = data[column].map(_parse_industry_flow_number)
+    data["industry"] = data["industry"].astype("string").str.strip()
+    data = data.dropna(subset=["industry"])
+    data = data.astype(object).where(pd.notna(data), None)
+    return data[
+        [
+            column
+            for column in (
+                "rank",
+                "industry",
+                "industry_index",
+                "pct_change",
+                "inflow_yi",
+                "outflow_yi",
+                "net_inflow_yi",
+                "company_count",
+                "leading_stock",
+                "leading_stock_pct_change",
+            )
+            if column in data
+        ]
+    ].reset_index(drop=True)

@@ -20,7 +20,7 @@ from app.backtest import ENTRY_SCORE, EXIT_SCORE
 from app.exports import create_backtest_filename, create_backtest_workbook
 from app.repository import upsert_stock, get_stocks
 from app.services import (
-    active_sector_top_stocks as get_active_sector_top_stocks,
+    industry_rotation_review as get_industry_rotation_review,
     main_board_chinext_top_stocks as get_main_board_chinext_top_stocks,
     scan_universe,
     sync_symbol,
@@ -143,18 +143,15 @@ def strategy_pool(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.get("/api/active-sector-top-stocks")
-def active_sector_top_stocks(
-    limit: int = Query(10, ge=1, le=50),
-    sector_limit: int = Query(5, ge=1, le=10),
-    db: Session = Depends(get_db),
-):
+@app.get("/api/active-sector-top-stocks", include_in_schema=False)
+@app.get("/api/industry-rotation-review")
+def industry_rotation_review():
     try:
-        return get_active_sector_top_stocks(db, limit, sector_limit)
+        return get_industry_rotation_review()
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Active-sector ranking failed: {exc}",
+            detail=f"Industry rotation review failed: {exc}",
         ) from exc
 
 

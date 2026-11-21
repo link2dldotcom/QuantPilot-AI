@@ -259,7 +259,10 @@
 .overview-signal-list { margin-bottom: 13px; }
 .today-advice { display: grid; gap: 8px; margin: 13px 0; padding: 14px 16px; border: 1px solid #2a3545; border-left: 3px solid #d5b46d; border-radius: 9px; background: #101722; font-size: 16px; }
 .today-advice.action-buy { border-left-color: #70d4b4; }.today-advice.action-sell { border-left-color: #e18e94; }.today-advice.action-reduce { border-left-color: #d5b46d; }.today-advice.action-hold { border-left-color: #79b9e7; }
-.today-advice-heading { display: flex; align-items: center; gap: 10px; color: #78869a; font-size: 16px; }.today-advice-heading strong { color: #dce5ef; font-size: 16px; }
+.today-advice-heading { display: flex; align-items: center; gap: 10px; color: #78869a; color: #6fe0b8;
+    font-size: 25px;
+    font-weight: bold; }
+.today-advice-heading strong { color: #dce5ef; font-size: 16px; }
 .today-advice > p { margin: 0; color: #aab5c5; font-size: 16px; line-height: 1.65; }
 .today-advice-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .advice-check { display: grid; gap: 4px; padding: 8px 9px; border: 1px solid #293546; border-radius: 6px; background: rgba(8, 15, 24, .45); }
@@ -324,6 +327,17 @@
 .active-sector-card { display: grid; gap: 7px; padding: 11px; border: 1px solid #242f3e; border-radius: 8px; background: #111a26; color: #9aa8bb; font-size: 10.3px; }
 .active-sector-card > div { display: flex; align-items: center; gap: 8px; }.active-sector-card > div strong { color: #dce5ef; font-size: 11.5px; }
 .active-sector-card small { color: #6f7d91; font-size: 9.2px; }
+.rotation-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #202938; }
+.rotation-period-tabs, .rotation-sort-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.rotation-period-tab, .rotation-sort-tabs button { padding: 7px 11px; border: 1px solid #2a3545; border-radius: 6px; background: #111a26; color: #8794a8; font: inherit; font-size: 9.2px; cursor: pointer; }
+.rotation-period-tab.selected, .rotation-sort-tabs button.selected { border-color: rgba(169, 154, 239, .48); background: rgba(123, 105, 187, .15); color: #c3b9fa; }
+.rotation-state { display: inline-flex; padding: 4px 7px; border: 1px solid #2a3545; border-radius: 5px; color: #9aa8bb; font-size: 8.5px; white-space: nowrap; }
+.rotation-state.positive { border-color: rgba(112, 214, 178, .24); color: #70d6b2; }.rotation-state.negative { border-color: rgba(225, 142, 148, .24); color: #e18e94; }
+.rotation-flow-detail { color: #8794a8; white-space: nowrap; }
+.rotation-warning { margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(225, 142, 148, .24); border-radius: 7px; background: rgba(133, 60, 67, .08); color: #e0a1a5; font-size: 9.2px; line-height: 1.6; }
+.rotation-attention-panel { margin-top: 13px; }.rotation-attention-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 9px; padding: 12px; }
+.rotation-attention-card { display: grid; gap: 6px; padding: 11px; border: 1px solid rgba(112, 214, 178, .22); border-radius: 8px; background: rgba(16, 44, 39, .24); color: #94a69f; font-size: 9.2px; }
+.rotation-attention-card strong { color: #dce5ef; font-size: 11.5px; }.rotation-attention-empty { grid-column: 1 / -1; margin: 0; padding: 12px; color: #8794a8; font-size: 9.2px; }
 .page-footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 18px; color: #59677a; font-size: 8.0px; }
 
 @media (min-width: 1500px) {

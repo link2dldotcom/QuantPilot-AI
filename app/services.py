@@ -4,12 +4,11 @@ import logging
 from app.data_provider import (
     EastmoneyCircuitOpenError,
     IntradayDataUnavailableError,
-    fetch_active_sectors,
     fetch_daily_bars,
     fetch_intraday_bars,
+    fetch_industry_fund_flow,
     fetch_market_index_bars,
     fetch_main_board_chinext_stocks,
-    fetch_sector_constituents,
     fetch_stock_name,
     fetch_supplemental_factors,
 )
@@ -25,7 +24,6 @@ from app.repository import (
     load_market_index_bars,
     save_scan,
     save_market_index_bars,
-    get_stored_symbols,
     add_scored_stocks_to_management,
 )
 from app.config import settings
@@ -146,68 +144,121 @@ def _score_bars(symbol: str, name: str | None, bars):
     }, result, latest_date
 
 
-def active_sector_top_stocks(db, limit: int = 10, sector_limit: int = 5):
-    sectors = [dict(sector) for sector in fetch_active_sectors(sector_limit)]
-    members_by_symbol = {}
-    names_by_symbol = {}
+def _industry_rotation_signal(periods: dict) -> str:
+    short_term = periods.get("3d", {}).get("pct_change")
+    long_term = periods.get("20d", {}).get("pct_change")
+    if short_term is None or long_term is None:
+        return "数据不足"
+    if short_term > 0 and long_term > 0:
+        return "多周期偏强"
+    if short_term <= 0 and long_term <= 0:
+        return "多周期偏弱"
+    if short_term > 0:
+        return "短期转强"
+    return "短期转弱"
 
-    for sector in sectors:
-        constituents = fetch_sector_constituents(sector["type"], sector["code"])
-        sector_symbols = set()
-        for constituent in constituents:
-            symbol = constituent["symbol"]
-            sector_symbols.add(symbol)
-            if constituent["name"] and not names_by_symbol.get(symbol):
-                names_by_symbol[symbol] = constituent["name"]
-            members_by_symbol.setdefault(symbol, []).append(
-                {"type": sector["type"], "name": sector["name"]}
-            )
-        sector["constituent_count"] = len(sector_symbols)
-        sector["cached_count"] = 0
-        sector["scored_count"] = 0
-        sector["_symbols"] = sector_symbols
 
-    stored_symbols = set(get_stored_symbols(db))
-    cached_symbols = set(members_by_symbol).intersection(stored_symbols)
-    for sector in sectors:
-        sector["cached_count"] = len(sector["_symbols"].intersection(cached_symbols))
+def _industry_flow_signal(periods: dict) -> str:
+    short_term = periods.get("3d", {}).get("net_inflow_yi")
+    long_term = periods.get("20d", {}).get("net_inflow_yi")
+    if short_term is None or long_term is None:
+        return "数据不足"
+    if short_term > 0 and long_term > 0:
+        return "持续净流入"
+    if short_term <= 0 and long_term <= 0:
+        return "多周期净流出"
+    if short_term > 0:
+        return "短期净流入"
+    return "近期净流出"
 
-    scored = []
-    insufficient_history_count = 0
-    for symbol in sorted(cached_symbols):
-        result = score_cached_symbol(db, symbol, names_by_symbol.get(symbol))
-        if result["status"] != "ok":
-            insufficient_history_count += 1
+
+def industry_rotation_review():
+    period_labels = {
+        "1d": "即时",
+        "3d": "3日",
+        "5d": "5日",
+        "10d": "10日",
+        "20d": "20日",
+    }
+    industries = {}
+    period_status = {}
+
+    for period, label in period_labels.items():
+        try:
+            frame = fetch_industry_fund_flow(period)
+        except Exception as exc:
+            period_status[period] = {
+                "label": label,
+                "available": False,
+                "industry_count": 0,
+                "error": str(exc),
+            }
             continue
-        result["sectors"] = members_by_symbol[symbol]
-        scored.append(result)
 
-    for sector in sectors:
-        sector["scored_count"] = sum(
-            1
-            for result in scored
-            if any(
-                item["type"] == sector["type"] and item["name"] == sector["name"]
-                for item in result["sectors"]
+        records = frame.to_dict("records")
+        for item in records:
+            name = item["industry"]
+            industry = industries.setdefault(
+                name,
+                {
+                    "industry": name,
+                    "industry_index": item.get("industry_index"),
+                    "company_count": item.get("company_count"),
+                    "leading_stock": item.get("leading_stock"),
+                    "leading_stock_pct_change": item.get(
+                        "leading_stock_pct_change"
+                    ),
+                    "periods": {},
+                },
             )
-        )
-        del sector["_symbols"]
+            industry["periods"][period] = {
+                "rank": item.get("rank"),
+                "pct_change": item.get("pct_change"),
+                "inflow_yi": item.get("inflow_yi"),
+                "outflow_yi": item.get("outflow_yi"),
+                "net_inflow_yi": item.get("net_inflow_yi"),
+            }
 
-    scored.sort(key=lambda result: (-result["total_score"], result["symbol"]))
-    qualified = [result for result in scored if result["total_score"] > 70]
-    candidate_count = len(members_by_symbol)
+        period_status[period] = {
+            "label": label,
+            "available": True,
+            "industry_count": len(records),
+            "error": None,
+        }
+
+    if not industries:
+        failures = "；".join(
+            f"{period_status[period]['label']}：{period_status[period]['error']}"
+            for period in period_labels
+        )
+        raise RuntimeError(f"所有行业资金流周期均不可用：{failures}")
+
+    results = []
+    for industry in industries.values():
+        industry["rotation_signal"] = _industry_rotation_signal(
+            industry["periods"]
+        )
+        industry["flow_signal"] = _industry_flow_signal(industry["periods"])
+        results.append(industry)
+
+    results.sort(
+        key=lambda item: (
+            item["periods"].get("1d", {}).get("net_inflow_yi") is not None,
+            item["periods"].get("1d", {}).get("net_inflow_yi") or float("-inf"),
+        ),
+        reverse=True,
+    )
     return {
-        "limit": limit,
-        "sector_limit": sector_limit,
-        "minimum_score_exclusive": 70,
-        "data_scope": "仅对本地已有日线的板块成分股评分；未缓存成分股不会自动同步",
-        "candidate_count": candidate_count,
-        "scored_count": len(scored),
-        "qualified_count": len(qualified),
-        "uncached_count": candidate_count - len(cached_symbols),
-        "insufficient_history_count": insufficient_history_count,
-        "sectors": sectors,
-        "stocks": qualified[:limit],
+        "as_of_date": datetime.now(CHINA_TIMEZONE).date().isoformat(),
+        "data_source": "同花顺行业资金流",
+        "flow_unit": "亿元",
+        "period_options": [
+            {"key": period, "label": label}
+            for period, label in period_labels.items()
+        ],
+        "period_status": period_status,
+        "industry_count": len(results),
+        "industries": results,
     }
 
 
