@@ -1,9 +1,26 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
 from app import data_provider
+
+
+class FakeBaoStockResult:
+    def __init__(self, fields, rows):
+        self.error_code = "0"
+        self.error_msg = "success"
+        self.fields = fields
+        self.rows = rows
+        self.index = -1
+
+    def next(self):
+        self.index += 1
+        return self.index < len(self.rows)
+
+    def get_row_data(self):
+        return self.rows[self.index]
 
 
 @pytest.fixture(autouse=True)
@@ -132,9 +149,69 @@ def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
         "stock_zh_a_hist_tx",
         fail_tencent,
     )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: SimpleNamespace(error_code="0", error_msg="success"),
+    )
+    monkeypatch.setattr(data_provider.bs, "logout", lambda: None)
+    monkeypatch.setattr(
+        data_provider.bs,
+        "query_history_k_data_plus",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
 
     with pytest.raises(RuntimeError, match="eastmoney.*tencent"):
         data_provider.fetch_daily_bars("300043", "20250101", "20250131")
+
+
+def test_fetch_daily_bars_falls_back_to_baostock(monkeypatch):
+    received = {}
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_em",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("rate limited")),
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_tx",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: SimpleNamespace(error_code="0", error_msg="success"),
+    )
+    monkeypatch.setattr(data_provider.bs, "logout", lambda: None)
+
+    def fake_baostock_history(code, fields, **kwargs):
+        received.update(code=code, fields=fields, **kwargs)
+        return FakeBaoStockResult(
+            ["date", "open", "high", "low", "close", "volume", "amount", "pctChg"],
+            [["2025-01-02", "10", "12", "9", "11", "10000", "110000", "10"]],
+        )
+
+    monkeypatch.setattr(
+        data_provider.bs,
+        "query_history_k_data_plus",
+        fake_baostock_history,
+    )
+
+    result = data_provider.fetch_daily_bars("600001", "20250101", "20250131")
+
+    assert received == {
+        "code": "sh.600001",
+        "fields": "date,open,high,low,close,volume,amount,pctChg",
+        "start_date": "2025-01-01",
+        "end_date": "2025-01-31",
+        "frequency": "d",
+        "adjustflag": "2",
+    }
+    assert result.iloc[0]["trade_date"] == pd.Timestamp("2025-01-02").date()
+    assert result.iloc[0]["volume"] == 100
+    assert result.iloc[0]["pct_change"] == 10
+    assert result.attrs["data_source"] == "baostock"
+    assert "BaoStock" in result.attrs["data_source_warning"]
 
 
 def test_fetch_intraday_bars_normalizes_eastmoney_minutes(monkeypatch):
@@ -181,6 +258,82 @@ def test_fetch_intraday_bars_normalizes_eastmoney_minutes(monkeypatch):
     assert result["volume"].tolist() == [100, 200]
     assert result.attrs["period_minutes"] == 15
     assert result.attrs["data_source"] == "eastmoney"
+
+
+def test_fetch_intraday_bars_falls_back_to_baostock(monkeypatch):
+    received = {}
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_min_em",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: SimpleNamespace(error_code="0", error_msg="success"),
+    )
+    monkeypatch.setattr(data_provider.bs, "logout", lambda: None)
+
+    def fake_baostock_history(code, fields, **kwargs):
+        received.update(code=code, fields=fields, **kwargs)
+        return FakeBaoStockResult(
+            ["date", "time", "open", "high", "low", "close", "volume", "amount"],
+            [
+                ["2025-01-02", "20250102093000000", "10", "10.3", "9.9", "10.2", "1000", "10200"],
+                ["2025-01-02", "20250102103000000", "10.2", "10.4", "10.1", "10.3", "2000", "20600"],
+            ],
+        )
+
+    monkeypatch.setattr(
+        data_provider.bs,
+        "query_history_k_data_plus",
+        fake_baostock_history,
+    )
+
+    result = data_provider.fetch_intraday_bars(
+        "600001",
+        "60",
+        "2025-01-02 09:30:00",
+        "2025-01-02 10:30:00",
+    )
+
+    assert received == {
+        "code": "sh.600001",
+        "fields": "date,time,open,high,low,close,volume,amount",
+        "start_date": "2025-01-02",
+        "end_date": "2025-01-02",
+        "frequency": "60",
+        "adjustflag": "2",
+    }
+    assert result["trade_time"].tolist() == [
+        pd.Timestamp("2025-01-02 09:30:00"),
+        pd.Timestamp("2025-01-02 10:30:00"),
+    ]
+    assert result["volume"].tolist() == [10, 20]
+    assert result.attrs["data_source"] == "baostock"
+    assert "东方财富" in result.attrs["data_source_warning"]
+
+
+def test_fetch_intraday_bars_reports_when_all_sources_fail(monkeypatch):
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_min_em",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("rate limited")),
+    )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: SimpleNamespace(error_code="0", error_msg="success"),
+    )
+    monkeypatch.setattr(data_provider.bs, "logout", lambda: None)
+    monkeypatch.setattr(
+        data_provider.bs,
+        "query_history_k_data_plus",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+
+    with pytest.raises(data_provider.IntradayDataUnavailableError, match="eastmoney.*baostock"):
+        data_provider.fetch_intraday_bars("600001", "60")
 
 
 def test_fetch_intraday_bars_rejects_unsupported_period():
@@ -392,3 +545,47 @@ def test_fetch_market_index_bars_falls_back_to_tencent(monkeypatch):
     assert result["pct_change"].iloc[1] == pytest.approx(-3.125)
     assert result.attrs["data_source"] == "tencent"
     assert "腾讯" in result.attrs["data_source_warning"]
+
+
+def test_fetch_market_index_bars_falls_back_to_baostock(monkeypatch):
+    monkeypatch.setattr(
+        data_provider.ak,
+        "index_zh_hist_em",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "index_zh_daily_tx",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: SimpleNamespace(error_code="0", error_msg="success"),
+    )
+    monkeypatch.setattr(data_provider.bs, "logout", lambda: None)
+
+    def fake_baostock_history(code, fields, **kwargs):
+        assert code == "sh.000001"
+        assert fields == "date,close"
+        assert kwargs["frequency"] == "d"
+        return FakeBaoStockResult(
+            ["date", "close"],
+            [["2025-01-02", "3200"], ["2025-01-03", "3248"]],
+        )
+
+    monkeypatch.setattr(
+        data_provider.bs,
+        "query_history_k_data_plus",
+        fake_baostock_history,
+    )
+
+    result = data_provider.fetch_market_index_bars(
+        "000001",
+        start_date="20250101",
+        end_date="20250131",
+    )
+
+    assert result["close"].tolist() == [3200, 3248]
+    assert result.attrs["data_source"] == "baostock"
+    assert "BaoStock" in result.attrs["data_source_warning"]

@@ -3,6 +3,7 @@ import math
 import re
 import threading
 import time
+import baostock as bs
 import pandas as pd
 import akshare as ak
 from app.config import settings
@@ -28,10 +29,15 @@ _eastmoney_request_lock = threading.Lock()
 _eastmoney_cooldown_until = 0.0
 _eastmoney_failure_streak = 0
 _eastmoney_last_request_at: float | None = None
+_baostock_request_lock = threading.Lock()
 
 
 class EastmoneyCircuitOpenError(RuntimeError):
     """Raised when Eastmoney calls are skipped during the rate-limit cooldown."""
+
+
+class IntradayDataUnavailableError(RuntimeError):
+    """Raised when every configured intraday provider fails."""
 
 
 def _looks_like_eastmoney_rate_limit(error: Exception) -> bool:
@@ -108,6 +114,45 @@ def _call_eastmoney(fetch):
         return result
 
 
+def _call_baostock(fetch) -> pd.DataFrame:
+    with _baostock_request_lock:
+        login = bs.login()
+        if login.error_code != "0":
+            raise RuntimeError(f"BaoStock login failed: {login.error_msg}")
+        try:
+            result = fetch()
+            if result.error_code != "0":
+                raise RuntimeError(f"BaoStock query failed: {result.error_msg}")
+            rows = []
+            while result.next():
+                rows.append(result.get_row_data())
+            return pd.DataFrame(rows, columns=result.fields)
+        finally:
+            bs.logout()
+
+
+def _baostock_stock_code(symbol: str) -> str:
+    if len(symbol) != 6 or not symbol.isdigit():
+        raise ValueError(f"Invalid A-share symbol for BaoStock: {symbol}")
+    market = "sh" if symbol.startswith("6") else "sz"
+    return f"{market}.{symbol}"
+
+
+def _baostock_adjustflag() -> str:
+    adjustment = settings.akshare_adjust.lower()
+    if adjustment in {"qfq", "2"}:
+        return "2"
+    if adjustment in {"hfq", "1"}:
+        return "1"
+    if adjustment in {"", "none", "3"}:
+        return "3"
+    raise ValueError(f"Unsupported BaoStock adjustment setting: {settings.akshare_adjust}")
+
+
+def _baostock_date(value: str) -> str:
+    return pd.to_datetime(value).strftime("%Y-%m-%d")
+
+
 def latest_completed_daily_end_date(now: datetime | None = None) -> str:
     current = now or datetime.now(CHINA_TIMEZONE)
     if current.tzinfo is None:
@@ -120,7 +165,7 @@ def latest_completed_daily_end_date(now: datetime | None = None) -> str:
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
-    """Fetch daily bars from Eastmoney, falling back to Tencent on failure."""
+    """Fetch daily bars from Eastmoney, Tencent, or BaoStock."""
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
     providers = (
@@ -145,6 +190,19 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
                 adjust=settings.akshare_adjust,
             ),
         ),
+        (
+            "baostock",
+            lambda: _call_baostock(
+                lambda: bs.query_history_k_data_plus(
+                    _baostock_stock_code(symbol),
+                    "date,open,high,low,close,volume,amount,pctChg",
+                    start_date=_baostock_date(start),
+                    end_date=_baostock_date(end),
+                    frequency="d",
+                    adjustflag=_baostock_adjustflag(),
+                )
+            ),
+        ),
     )
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
@@ -157,7 +215,7 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
         frame.attrs["data_source"] = provider
         if failures:
             frame.attrs["data_source_warning"] = _provider_fallback_warning(
-                "日线", failures
+                "日线", failures, provider
             )
         return frame
 
@@ -173,52 +231,68 @@ def fetch_intraday_bars(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
-    """Fetch normalized 15- or 60-minute A-share bars from Eastmoney."""
+    """Fetch normalized 15- or 60-minute A-share bars."""
     if period not in {"15", "60"}:
         raise ValueError("period must be '15' or '60'")
 
     current = datetime.now(CHINA_TIMEZONE)
     start = start_date or (current - timedelta(days=180)).strftime("%Y-%m-%d 09:30:00")
     end = end_date or current.strftime("%Y-%m-%d %H:%M:%S")
-    raw = _call_eastmoney(
-        lambda: ak.stock_zh_a_hist_min_em(
-            symbol=symbol,
-            period=period,
-            start_date=start,
-            end_date=end,
-            adjust=settings.akshare_adjust,
-        )
+    baostock_start = pd.to_datetime(start).strftime("%Y-%m-%d")
+    baostock_end = pd.to_datetime(end).strftime("%Y-%m-%d")
+    providers = (
+        (
+            "eastmoney",
+            lambda: _call_eastmoney(
+                lambda: ak.stock_zh_a_hist_min_em(
+                    symbol=symbol,
+                    period=period,
+                    start_date=start,
+                    end_date=end,
+                    adjust=settings.akshare_adjust,
+                )
+            ),
+        ),
+        (
+            "baostock",
+            lambda: _call_baostock(
+                lambda: bs.query_history_k_data_plus(
+                    _baostock_stock_code(symbol),
+                    "date,time,open,high,low,close,volume,amount",
+                    start_date=baostock_start,
+                    end_date=baostock_end,
+                    frequency=period,
+                    adjustflag=_baostock_adjustflag(),
+                )
+            ),
+        ),
     )
-    if raw is None or raw.empty:
-        raise ValueError(f"Eastmoney returned no {period}-minute bars for {symbol}")
+    failures: list[tuple[str, Exception]] = []
+    frame = pd.DataFrame()
+    selected_provider = ""
+    for provider, fetch in providers:
+        try:
+            raw = fetch()
+            frame = _normalize_intraday_bars(raw, provider, symbol)
+            frame = frame[
+                (frame["trade_time"] >= pd.to_datetime(start))
+                & (frame["trade_time"] <= pd.to_datetime(end))
+            ].reset_index(drop=True)
+            if frame.empty:
+                raise ValueError(f"{provider} returned no {period}-minute bars for {symbol}")
+        except Exception as exc:
+            failures.append((provider, exc))
+            continue
+        selected_provider = provider
+        break
 
-    column_map = {
-        "时间": "trade_time",
-        "开盘": "open",
-        "收盘": "close",
-        "最高": "high",
-        "最低": "low",
-        "成交量": "volume",
-        "成交额": "amount",
-    }
-    required = ("时间", "开盘", "收盘", "最高", "最低", "成交量")
-    missing = [column for column in required if column not in raw.columns]
-    if missing:
-        raise ValueError(
-            f"Eastmoney {period}-minute response missing columns: {missing}; "
-            f"received={list(raw.columns)}"
+    if not selected_provider:
+        raise IntradayDataUnavailableError(
+            f"{period}分钟数据源均不可用："
+            + "；".join(f"{provider}: {error}" for provider, error in failures)
         )
 
-    frame = raw.rename(columns=column_map).copy()
-    frame["trade_time"] = pd.to_datetime(frame["trade_time"], errors="coerce")
     frame["trade_date"] = frame["trade_time"].dt.date
-    numeric_columns = ("open", "high", "low", "close", "volume", "amount")
-    for column in numeric_columns:
-        if column in frame.columns:
-            frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    if "amount" not in frame.columns:
-        frame["amount"] = None
-
     frame = (
         frame.dropna(
             subset=["trade_time", "open", "high", "low", "close", "volume"]
@@ -227,10 +301,12 @@ def fetch_intraday_bars(
         .drop_duplicates("trade_time", keep="last")
         .reset_index(drop=True)
     )
-    if frame.empty:
-        raise ValueError(f"Eastmoney returned no valid {period}-minute bars for {symbol}")
-    frame.attrs["data_source"] = "eastmoney"
+    frame.attrs["data_source"] = selected_provider
     frame.attrs["period_minutes"] = int(period)
+    if failures:
+        frame.attrs["data_source_warning"] = _provider_fallback_warning(
+            f"{period}分钟线", failures, selected_provider
+        )
     return frame[
         [
             "trade_time",
@@ -245,6 +321,76 @@ def fetch_intraday_bars(
     ]
 
 
+def _normalize_intraday_bars(
+    raw: pd.DataFrame | None,
+    provider: str,
+    symbol: str,
+) -> pd.DataFrame:
+    if raw is None or raw.empty:
+        raise ValueError(f"{provider} returned no intraday bars for {symbol}")
+    frame = raw.copy()
+    if provider == "eastmoney":
+        column_map = {
+            "时间": "trade_time",
+            "开盘": "open",
+            "收盘": "close",
+            "最高": "high",
+            "最低": "low",
+            "成交量": "volume",
+            "成交额": "amount",
+        }
+        required = ("时间", "开盘", "收盘", "最高", "最低", "成交量")
+    elif provider == "baostock":
+        column_map = {
+            "open": "open",
+            "high": "high",
+            "low": "low",
+            "close": "close",
+            "volume": "volume",
+            "amount": "amount",
+        }
+        required = ("date", "time", "open", "high", "low", "close", "volume")
+    else:
+        raise ValueError(f"Unsupported intraday data provider: {provider}")
+
+    missing = [column for column in required if column not in frame.columns]
+    if missing:
+        raise ValueError(
+            f"{provider} intraday response missing columns: {missing}; "
+            f"received={list(frame.columns)}"
+        )
+    if provider == "baostock":
+        compact_time = frame["time"].astype(str).str.replace(r"\D", "", regex=True)
+        trade_time = pd.to_datetime(
+            compact_time.str[:14],
+            format="%Y%m%d%H%M%S",
+            errors="coerce",
+        )
+        missing_time = trade_time.isna()
+        if missing_time.any():
+            trade_time.loc[missing_time] = pd.to_datetime(
+                frame.loc[missing_time, "date"].astype(str)
+                + " "
+                + frame.loc[missing_time, "time"].astype(str),
+                format="%Y-%m-%d %H:%M:%S",
+                errors="coerce",
+            )
+        frame["trade_time"] = trade_time
+    else:
+        frame = frame.rename(columns=column_map)
+
+    frame["trade_time"] = pd.to_datetime(frame["trade_time"], errors="coerce")
+    numeric_columns = ("open", "high", "low", "close", "volume", "amount")
+    for column in numeric_columns:
+        if column in frame.columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    if "amount" not in frame.columns:
+        frame["amount"] = None
+    if provider == "baostock":
+        frame["volume"] = frame["volume"] / 100
+    return frame
+
+
 def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
     if raw is None or raw.empty:
         raise ValueError("provider returned no daily bars")
@@ -255,6 +401,12 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         column_map = {
             "date": "trade_date",
             "turnover": "turnover_rate",
+        }
+        required_source_columns = ("date", "open", "close", "high", "low", "volume")
+    elif provider == "baostock":
+        column_map = {
+            "date": "trade_date",
+            "pctChg": "pct_change",
         }
         required_source_columns = ("date", "open", "close", "high", "low", "volume")
     else:
@@ -277,8 +429,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         df["amount"] = None
     if "turnover_rate" not in df.columns:
         df["turnover_rate"] = None
-    if provider == "tencent":
+    if provider in {"tencent", "baostock"}:
         df["volume"] = df["volume"] / 100
+    if provider == "tencent":
         df["turnover_rate"] = df["turnover_rate"] * 100
     df = df.sort_values("trade_date")
     if "pct_change" not in df.columns:
@@ -320,6 +473,19 @@ def fetch_market_index_bars(
                 end_date=end,
             ),
         ),
+        (
+            "baostock",
+            lambda: _call_baostock(
+                lambda: bs.query_history_k_data_plus(
+                    _baostock_index_code(index_code),
+                    "date,close",
+                    start_date=_baostock_date(start),
+                    end_date=_baostock_date(end),
+                    frequency="d",
+                    adjustflag="3",
+                )
+            ),
+        ),
     )
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
@@ -332,7 +498,7 @@ def fetch_market_index_bars(
         frame.attrs["data_source"] = provider
         if failures:
             frame.attrs["data_source_warning"] = _provider_fallback_warning(
-                "指数", failures
+                "指数", failures, provider
             )
         return frame
 
@@ -345,14 +511,28 @@ def fetch_market_index_bars(
 def _provider_fallback_warning(
     data_type: str,
     failures: list[tuple[str, Exception]],
+    selected_provider: str,
 ) -> str:
     eastmoney_error = next(
         (error for provider, error in failures if provider == "eastmoney"),
         None,
     )
+    providers = {
+        "eastmoney": "东方财富",
+        "tencent": "腾讯",
+        "baostock": "BaoStock",
+    }
+    failed_names = "、".join(
+        providers.get(provider, provider)
+        for provider, _ in failures
+    )
+    warning = (
+        f"{failed_names}{data_type}数据源不可用，"
+        f"已切换{providers.get(selected_provider, selected_provider)}备用源"
+    )
     if isinstance(eastmoney_error, EastmoneyCircuitOpenError):
-        return f"{eastmoney_error}；{data_type}数据已切换腾讯备用源"
-    return f"东方财富{data_type}接口不可用，已自动切换腾讯{data_type}数据"
+        return f"{eastmoney_error}；{warning}"
+    return warning
 
 
 def _tencent_index_symbol(index_code: str) -> str:
@@ -363,12 +543,20 @@ def _tencent_index_symbol(index_code: str) -> str:
     raise ValueError(f"Unsupported Tencent index code: {index_code}")
 
 
+def _baostock_index_code(index_code: str) -> str:
+    if index_code.startswith("000"):
+        return f"sh.{index_code}"
+    if index_code.startswith("399"):
+        return f"sz.{index_code}"
+    raise ValueError(f"Unsupported BaoStock index code: {index_code}")
+
+
 def _normalize_market_index_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFrame:
     if raw is None or raw.empty:
         raise ValueError("provider returned no index bars")
     if provider == "eastmoney":
         column_map = {"日期": "trade_date", "收盘": "close"}
-    elif provider == "tencent":
+    elif provider in {"tencent", "baostock"}:
         column_map = {"date": "trade_date"}
     else:
         raise ValueError(f"Unsupported index data provider: {provider}")

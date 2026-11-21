@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import logging
 from app.data_provider import (
     EastmoneyCircuitOpenError,
+    IntradayDataUnavailableError,
     fetch_active_sectors,
     fetch_daily_bars,
     fetch_intraday_bars,
@@ -400,7 +401,12 @@ def backtest_symbol(
                     start_date=hourly_start,
                     end_date=hourly_advice_as_of.strftime("%Y-%m-%d %H:%M:%S"),
                 )
-            except (EastmoneyCircuitOpenError, ValueError) as exc:
+                hourly_advice_warning = hourly_bars.attrs.get("data_source_warning")
+            except (
+                EastmoneyCircuitOpenError,
+                IntradayDataUnavailableError,
+                ValueError,
+            ) as exc:
                 hourly_advice_warning = str(exc)
                 logger.warning(
                     "60-minute MACD unavailable for %s: %s",

@@ -619,7 +619,7 @@ def _oversold_today_advice(
             "需DIF、柱体均在零轴下且绿柱缩短"
         )
     if hourly_macd_warning:
-        macd_description = f"{macd_description} 获取失败：{hourly_macd_warning}"
+        macd_description = f"{macd_description} 数据源提示：{hourly_macd_warning}"
     checks = [
         {
             "name": "A 空间：逼近布林下轨",
