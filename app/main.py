@@ -15,12 +15,19 @@ from app.schemas import (
     StockOut,
     BacktestOut,
     BacktestRecommendationOut,
+    IndustryRotationReviewOut,
 )
 from app.backtest import ENTRY_SCORE, EXIT_SCORE
-from app.exports import create_backtest_filename, create_backtest_workbook
+from app.exports import (
+    create_backtest_filename,
+    create_backtest_workbook,
+    create_industry_rotation_filename,
+    create_industry_rotation_workbook,
+)
 from app.repository import upsert_stock, get_stocks
 from app.services import (
     industry_rotation_review as get_industry_rotation_review,
+    market_review_report as get_market_review_report,
     main_board_chinext_top_stocks as get_main_board_chinext_top_stocks,
     scan_universe,
     sync_symbol,
@@ -152,6 +159,47 @@ def industry_rotation_review():
         raise HTTPException(
             status_code=502,
             detail=f"Industry rotation review failed: {exc}",
+        ) from exc
+
+
+@app.post(
+    "/api/industry-rotation-review/export",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            }
+        }
+    },
+)
+def export_industry_rotation_review(
+    payload: IndustryRotationReviewOut,
+) -> StreamingResponse:
+    workbook = create_industry_rotation_workbook(payload)
+    filename = create_industry_rotation_filename(payload)
+    return StreamingResponse(
+        workbook,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="industry-rotation-{payload.as_of_date}.xlsx"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            )
+        },
+    )
+
+
+@app.get("/api/market-review")
+def market_review():
+    try:
+        return get_market_review_report()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Market review failed: {exc}",
         ) from exc
 
 

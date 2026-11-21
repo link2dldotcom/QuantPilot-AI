@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -112,3 +113,49 @@ class BacktestRecommendationOut(BaseModel):
     tested_combinations: int
     estimated_total_return_pct: float
     backtest: BacktestOut
+
+
+IndustryRotationPeriod = Literal["1d", "3d", "5d", "10d", "20d"]
+
+
+class IndustryFlowMetricsOut(BaseModel):
+    rank: float | None = None
+    pct_change: float | None = None
+    inflow_yi: float | None = None
+    outflow_yi: float | None = None
+    net_inflow_yi: float | None = None
+
+
+class IndustryRotationOut(BaseModel):
+    industry: str
+    industry_index: float | None = None
+    company_count: int | None = None
+    leading_stock: str | None = None
+    leading_stock_pct_change: float | None = None
+    periods: dict[IndustryRotationPeriod, IndustryFlowMetricsOut] = Field(
+        default_factory=dict
+    )
+    rotation_signal: str
+    flow_signal: str
+
+
+class IndustryRotationPeriodOptionOut(BaseModel):
+    key: IndustryRotationPeriod
+    label: str
+
+
+class IndustryRotationPeriodStatusOut(BaseModel):
+    label: str
+    available: bool
+    industry_count: int
+    error: str | None = None
+
+
+class IndustryRotationReviewOut(BaseModel):
+    as_of_date: date
+    data_source: str
+    flow_unit: str
+    period_options: list[IndustryRotationPeriodOptionOut]
+    period_status: dict[IndustryRotationPeriod, IndustryRotationPeriodStatusOut]
+    industry_count: int
+    industries: list[IndustryRotationOut]

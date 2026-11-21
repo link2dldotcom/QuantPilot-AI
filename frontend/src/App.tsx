@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'board-stocks' | 'backtest' | 'stocks'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'stocks'
 type DailyStrategy = 'score_threshold' | 'oversold_rebound'
 type BacktestStrategy = DailyStrategy | 'ashare_mtf'
-type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
+type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -218,6 +218,27 @@ type IndustryRotationResult = {
   industries: IndustryRotation[]
 }
 
+type MarketIndexPerformance = {
+  symbol: string
+  name: string
+  trade_date: string
+  close: number
+  pct_change: number | null
+  data_source: string
+}
+
+type MarketReviewResult = {
+  trade_date: string
+  us_session_date: string
+  us_average_pct_change: number | null
+  a_share_benchmark_pct_change: number | null
+  relative_change_pct_points: number | null
+  summary: string
+  us_indices: MarketIndexPerformance[]
+  a_share_indices: MarketIndexPerformance[]
+  errors: { market: string; symbol: string; name: string; message: string }[]
+}
+
 type BoardRankStock = {
   board: string
   symbol: string
@@ -245,13 +266,101 @@ type BoardRankingResult = {
 }
 
 const boardRankingStorageKey = 'quantpilot-ai.board-ranking-result'
+const industryRotationStorageKey = 'quantpilot-ai.industry-rotation-result'
+const marketReviewStorageKey = 'quantpilot-ai.market-review-result'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || typeof value === 'number'
+}
+
+function isRotationPeriod(value: unknown): value is RotationPeriod {
+  return value === '1d' || value === '3d' || value === '5d' || value === '10d' || value === '20d'
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isIndustryFlowMetrics(value: unknown): value is IndustryFlowMetrics {
+  if (!isRecord(value)) return false
+  return isNullableNumber(value.rank)
+    && isNullableNumber(value.pct_change)
+    && isNullableNumber(value.inflow_yi)
+    && isNullableNumber(value.outflow_yi)
+    && isNullableNumber(value.net_inflow_yi)
+}
+
+function isIndustryRotation(value: unknown): value is IndustryRotation {
+  if (!isRecord(value) || !isRecord(value.periods)) return false
+  return typeof value.industry === 'string'
+    && isNullableNumber(value.industry_index)
+    && isNullableNumber(value.company_count)
+    && (typeof value.leading_stock === 'string' || value.leading_stock === null)
+    && isNullableNumber(value.leading_stock_pct_change)
+    && Object.entries(value.periods).every(([period, metrics]) => (
+      isRotationPeriod(period) && isIndustryFlowMetrics(metrics)
+    ))
+    && typeof value.rotation_signal === 'string'
+    && typeof value.flow_signal === 'string'
+}
+
+function isIndustryRotationResult(value: unknown): value is IndustryRotationResult {
+  if (!isRecord(value) || !isRecord(value.period_status)) return false
+  const periodStatus = value.period_status
+  return typeof value.as_of_date === 'string'
+    && typeof value.data_source === 'string'
+    && typeof value.flow_unit === 'string'
+    && Array.isArray(value.period_options)
+    && value.period_options.every((option) => (
+      isRecord(option) && isRotationPeriod(option.key) && typeof option.label === 'string'
+    ))
+    && (['1d', '3d', '5d', '10d', '20d'] as const).every((period) => {
+      const status = periodStatus[period]
+      return isRecord(status)
+        && typeof status.label === 'string'
+        && typeof status.available === 'boolean'
+        && typeof status.industry_count === 'number'
+        && (typeof status.error === 'string' || status.error === null)
+    })
+    && typeof value.industry_count === 'number'
+    && Array.isArray(value.industries)
+    && value.industries.every(isIndustryRotation)
+}
+
+function isMarketIndexPerformance(value: unknown): value is MarketIndexPerformance {
+  if (!isRecord(value)) return false
+  return typeof value.symbol === 'string'
+    && typeof value.name === 'string'
+    && typeof value.trade_date === 'string'
+    && typeof value.close === 'number'
+    && isNullableNumber(value.pct_change)
+    && typeof value.data_source === 'string'
+}
+
+function isMarketReviewResult(value: unknown): value is MarketReviewResult {
+  if (!isRecord(value)) return false
+  return typeof value.trade_date === 'string'
+    && typeof value.us_session_date === 'string'
+    && isNullableNumber(value.us_average_pct_change)
+    && isNullableNumber(value.a_share_benchmark_pct_change)
+    && isNullableNumber(value.relative_change_pct_points)
+    && typeof value.summary === 'string'
+    && Array.isArray(value.us_indices)
+    && value.us_indices.every(isMarketIndexPerformance)
+    && Array.isArray(value.a_share_indices)
+    && value.a_share_indices.every(isMarketIndexPerformance)
+    && Array.isArray(value.errors)
+    && value.errors.every((error) => (
+      isRecord(error)
+      && typeof error.market === 'string'
+      && typeof error.symbol === 'string'
+      && typeof error.name === 'string'
+      && typeof error.message === 'string'
+    ))
 }
 
 function isBoardRankStock(value: unknown): value is BoardRankStock {
@@ -318,6 +427,40 @@ function saveBoardRankingResult(result: BoardRankingResult): boolean {
     return true
   } catch (error) {
     console.error('Unable to save the high-score ranking result.', error)
+    return false
+  }
+}
+
+function loadStoredResult<T>(key: string, label: string, isResult: (value: unknown) => value is T): T | null {
+  let stored: string | null
+  try {
+    stored = window.localStorage.getItem(key)
+  } catch (error) {
+    console.error(`Unable to read the saved ${label}.`, error)
+    return null
+  }
+  if (!stored) return null
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stored)
+  } catch (error) {
+    console.error(`Unable to parse the saved ${label}.`, error)
+    return null
+  }
+  if (!isResult(parsed)) {
+    console.error(`The saved ${label} has an unexpected shape.`)
+    return null
+  }
+  return parsed
+}
+
+function saveStoredResult<T>(key: string, label: string, result: T): boolean {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(result))
+    return true
+  } catch (error) {
+    console.error(`Unable to save the ${label}.`, error)
     return false
   }
 }
@@ -440,7 +583,12 @@ function App() {
   const [poolStrategy, setPoolStrategy] = useState<DailyStrategy>('oversold_rebound')
   const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState('65')
   const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState('50')
-  const [industryRotationResult, setIndustryRotationResult] = useState<IndustryRotationResult | null>(null)
+  const [industryRotationResult, setIndustryRotationResult] = useState<IndustryRotationResult | null>(
+    () => loadStoredResult(industryRotationStorageKey, 'industry rotation result', isIndustryRotationResult),
+  )
+  const [marketReviewResult, setMarketReviewResult] = useState<MarketReviewResult | null>(
+    () => loadStoredResult(marketReviewStorageKey, 'market review result', isMarketReviewResult),
+  )
   const [boardRankingResult, setBoardRankingResult] = useState<BoardRankingResult | null>(loadBoardRankingResult)
   const closedDailySyncs = useRef(new Map<string, { window: string; result: SyncResult }>())
   const [selectedSymbol, setSelectedSymbol] = useState('')
@@ -613,14 +761,73 @@ function App() {
     setBusy('industry-rotation')
     setError('')
     setNotice('')
-    setIndustryRotationResult(null)
     try {
       const result = await request<IndustryRotationResult>('/api/industry-rotation-review')
       setIndustryRotationResult(result)
       const availablePeriods = Object.values(result.period_status).filter((period) => period.available).length
       setNotice(`行业轮动复盘完成：${result.industry_count} 个行业，${availablePeriods}/${result.period_options.length} 个周期有数据`)
+      if (!saveStoredResult(industryRotationStorageKey, 'industry rotation result', result)) {
+        setError('复盘结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '行业轮动复盘失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function exportIndustryRotationReview() {
+    if (!industryRotationResult) return
+    setBusy('industry-rotation-export')
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch('/api/industry-rotation-review/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(industryRotationResult),
+      })
+      if (!response.ok) {
+        const data: unknown = await response.json().catch(() => null)
+        const body = typeof data === 'object' && data !== null ? data as Record<string, unknown> : null
+        const detail = body?.detail
+        const message = typeof detail === 'string'
+          ? detail
+          : detail
+            ? JSON.stringify(detail)
+            : `导出失败（HTTP ${response.status}）`
+        throw new Error(message)
+      }
+
+      const fileUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = fileUrl
+      link.download = `industry-rotation-${industryRotationResult.as_of_date}.xlsx`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000)
+      setNotice('行业轮动数据已导出为 Excel')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '行业轮动数据导出失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runMarketReview() {
+    setBusy('market-review')
+    setError('')
+    setNotice('')
+    try {
+      const result = await request<MarketReviewResult>('/api/market-review')
+      setMarketReviewResult(result)
+      setNotice(`大盘复盘完成：A股交易日 ${result.trade_date}，匹配美股交易日 ${result.us_session_date}`)
+      if (!saveStoredResult(marketReviewStorageKey, 'market review result', result)) {
+        setError('复盘结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '大盘复盘失败')
     } finally {
       setBusy(null)
     }
@@ -1019,6 +1226,7 @@ function App() {
     { id: 'scan', label: '策略扫描', icon: 'scan' },
     { id: 'strategy-pool', label: '股票池筛选', icon: 'chart' },
     { id: 'industry-rotation', label: '行业轮动', icon: 'chart' },
+    { id: 'market-review', label: '大盘复盘', icon: 'chart' },
     { id: 'board-stocks', label: '高分选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
@@ -1029,6 +1237,7 @@ function App() {
     scan: { eyebrow: '信号发现', title: '策略扫描', description: '按当前规则查看自选股评分、形态提示和因子贡献。' },
     'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，依据本地已缓存日线查看操作信号。' },
     'industry-rotation': { eyebrow: '行业复盘', title: '行业板块轮动与资金流向', description: '对照即时及 3/5/10/20 日行业涨跌和净流向，观察行业强弱与资金变化。' },
+    'market-review': { eyebrow: '跨市场观察', title: 'A股大盘复盘报告', description: '对照前一美股交易时段与最新完成的A股交易日，查看主要指数表现和方向关系。' },
     'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
@@ -1200,7 +1409,17 @@ function App() {
             <IndustryRotationReview
               result={industryRotationResult}
               busy={busy === 'industry-rotation'}
+              exportBusy={busy === 'industry-rotation-export'}
               onRun={() => void runIndustryRotationReview()}
+              onExport={() => void exportIndustryRotationReview()}
+            />
+          )}
+
+          {view === 'market-review' && (
+            <MarketReviewView
+              result={marketReviewResult}
+              busy={busy === 'market-review'}
+              onRun={() => void runMarketReview()}
             />
           )}
 
@@ -1313,10 +1532,12 @@ function App() {
   )
 }
 
-function IndustryRotationReview({ result, busy, onRun }: {
+function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
   result: IndustryRotationResult | null
   busy: boolean
+  exportBusy: boolean
   onRun: () => void
+  onExport: () => void
 }) {
   const [period, setPeriod] = useState<RotationPeriod>('3d')
   const [sortBy, setSortBy] = useState<'net_inflow_yi' | 'pct_change'>('net_inflow_yi')
@@ -1358,7 +1579,10 @@ function IndustryRotationReview({ result, busy, onRun }: {
     <>
       <section className="toolbar-panel">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><strong>行业轮动与资金流向复盘</strong><p>对照即时及多周期行业涨跌与资金净额，观察短中期强弱变化。</p></div></div>
-        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '获取中…' : '刷新行业复盘'}</button>
+        <div className="rotation-toolbar-actions">
+          <button className="button button-ghost" onClick={onExport} disabled={!result || busy || exportBusy}><Icon name="download" />{exportBusy ? '导出中…' : '导出 Excel'}</button>
+          <button className="button button-primary" onClick={onRun} disabled={busy || exportBusy}><Icon name="refresh" />{busy ? '获取中…' : '刷新行业复盘'}</button>
+        </div>
       </section>
 
       {result ? (
@@ -1456,6 +1680,103 @@ function IndustryRotationReview({ result, busy, onRun }: {
         </>
       ) : (
         <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>查看行业板块轮动和资金流向</h3><p>刷新后获取即时及 3/5/10/20 日行业涨跌、资金流入流出和净额，并按周期切换排序。</p></div>
+      )}
+    </>
+  )
+}
+
+function MarketReviewView({ result, busy, onRun }: {
+  result: MarketReviewResult | null
+  busy: boolean
+  onRun: () => void
+}) {
+  return (
+    <>
+      <section className="toolbar-panel">
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><strong>隔夜美股 × 当日 A 股</strong><p>按最新已完成的A股交易日，匹配此前最近一个美股交易时段。</p></div></div>
+        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '生成中…' : '生成大盘复盘'}</button>
+      </section>
+
+      {result ? (
+        <>
+          <div className="market-review-summary">
+            <strong>复盘摘要</strong>
+            <p>{result.summary}</p>
+            <small>美股交易日 {result.us_session_date} · A股交易日 {result.trade_date}</small>
+          </div>
+
+          <section className="stats-grid">
+            <StatCard
+              label="隔夜美股均值"
+              value={result.us_average_pct_change === null ? '—' : `${formatNumber(result.us_average_pct_change)}%`}
+              detail={`${result.us_indices.length} / 3 个主要指数可用`}
+              icon="chart"
+              tone={result.us_average_pct_change !== null && result.us_average_pct_change >= 0 ? 'green' : 'amber'}
+            />
+            <StatCard
+              label="上证综指"
+              value={result.a_share_benchmark_pct_change === null ? '—' : `${formatNumber(result.a_share_benchmark_pct_change)}%`}
+              detail={`A股交易日 ${result.trade_date}`}
+              icon="stocks"
+              tone={result.a_share_benchmark_pct_change !== null && result.a_share_benchmark_pct_change >= 0 ? 'green' : 'amber'}
+            />
+            <StatCard
+              label="A股相对美股"
+              value={result.relative_change_pct_points === null ? '—' : `${formatNumber(result.relative_change_pct_points)} 个百分点`}
+              detail="上证综指涨跌幅减美股主要指数均值"
+              icon="scan"
+              tone={result.relative_change_pct_points !== null && result.relative_change_pct_points >= 0 ? 'blue' : 'amber'}
+            />
+            <StatCard
+              label="指数覆盖"
+              value={`${result.us_indices.length} + ${result.a_share_indices.length}`}
+              detail="美股 / A股指数"
+              icon="sync"
+              tone="violet"
+            />
+          </section>
+
+          <div className="market-review-grid">
+            <section className="panel market-review-panel">
+              <PanelHeading title="隔夜美股主要指数" subtitle={`交易日 ${result.us_session_date}`} />
+              <div className="market-index-list">
+                {result.us_indices.map((index) => (
+                  <article className="market-index-card" key={index.symbol}>
+                    <div><strong>{index.name}</strong><small>{index.symbol} · {index.data_source}</small></div>
+                    <span className={index.pct_change === null ? '' : index.pct_change >= 0 ? 'text-positive' : 'text-negative'}>
+                      {index.pct_change === null ? '—' : `${formatNumber(index.pct_change)}%`}
+                    </span>
+                    <small>收盘 {formatNumber(index.close)}</small>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            <section className="panel market-review-panel">
+              <PanelHeading title="A股主要指数表现" subtitle={`交易日 ${result.trade_date}`} />
+              <div className="market-index-list">
+                {result.a_share_indices.map((index) => (
+                  <article className="market-index-card" key={index.symbol}>
+                    <div><strong>{index.name}</strong><small>{index.symbol} · {index.data_source}</small></div>
+                    <span className={index.pct_change === null ? '' : index.pct_change >= 0 ? 'text-positive' : 'text-negative'}>
+                      {index.pct_change === null ? '—' : `${formatNumber(index.pct_change)}%`}
+                    </span>
+                    <small>收盘 {formatNumber(index.close)}</small>
+                  </article>
+                ))}
+              </div>
+            </section>
+          </div>
+
+          {result.errors.length > 0 && (
+            <div className="rotation-warning">
+              部分市场数据不可用：{result.errors.map((error) => `${error.name}（${error.message}）`).join('；')}
+            </div>
+          )}
+          <div className="table-footnote">报告依据指数收盘表现对照，不表示因果关系或个股走势，也不构成投资建议。</div>
+        </>
+      ) : (
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="chart" /></div><h3>生成A股大盘复盘报告</h3><p>对照标普500、纳斯达克、道琼斯与上证综指、深证成指、创业板指、沪深300的最新日线表现。</p></div>
       )}
     </>
   )

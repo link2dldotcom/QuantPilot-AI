@@ -121,21 +121,30 @@ def _call_eastmoney(fetch):
         return result
 
 
-def _call_baostock(fetch) -> pd.DataFrame:
+def _call_baostock_with_session(fetch):
     with _baostock_request_lock:
         login = bs.login()
         if login.error_code != "0":
             raise RuntimeError(f"BaoStock login failed: {login.error_msg}")
         try:
-            result = fetch()
-            if result.error_code != "0":
-                raise RuntimeError(f"BaoStock query failed: {result.error_msg}")
-            rows = []
-            while result.next():
-                rows.append(result.get_row_data())
-            return pd.DataFrame(rows, columns=result.fields)
+            return fetch()
         finally:
             bs.logout()
+
+
+def _baostock_result_frame(result) -> pd.DataFrame:
+    if result.error_code != "0":
+        raise RuntimeError(f"BaoStock query failed: {result.error_msg}")
+    rows = []
+    while result.next():
+        rows.append(result.get_row_data())
+    return pd.DataFrame(rows, columns=result.fields)
+
+
+def _call_baostock(fetch) -> pd.DataFrame:
+    return _call_baostock_with_session(
+        lambda: _baostock_result_frame(fetch())
+    )
 
 
 def _baostock_stock_code(symbol: str) -> str:
@@ -513,6 +522,38 @@ def fetch_market_index_bars(
         "大盘指数数据源均不可用："
         + "；".join(f"{provider}: {error}" for provider, error in failures)
     )
+
+
+def fetch_us_index_bars(symbol: str) -> pd.DataFrame:
+    """Fetch historical daily bars for a supported US benchmark index."""
+    supported_symbols = {".INX", ".IXIC", ".DJI"}
+    if symbol not in supported_symbols:
+        raise ValueError(f"Unsupported US index symbol: {symbol}")
+
+    raw = ak.index_us_daily_sina(symbol=symbol)
+    if raw is None or raw.empty:
+        raise ValueError(f"Sina returned no daily bars for US index {symbol}")
+    frame = raw.rename(columns={"date": "trade_date"}).copy()
+    missing = {"trade_date", "close"}.difference(frame.columns)
+    if missing:
+        raise ValueError(
+            f"Sina US index response missing columns: {sorted(missing)}"
+        )
+    frame["trade_date"] = pd.to_datetime(
+        frame["trade_date"], errors="coerce"
+    ).dt.date
+    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
+    frame = (
+        frame.dropna(subset=["trade_date", "close"])
+        .sort_values("trade_date")
+        .drop_duplicates("trade_date", keep="last")
+        .reset_index(drop=True)
+    )
+    if frame.empty:
+        raise ValueError(f"Sina returned no valid daily bars for US index {symbol}")
+    frame["pct_change"] = frame["close"].pct_change() * 100
+    frame.attrs["data_source"] = "sina"
+    return frame[["trade_date", "close", "pct_change"]]
 
 
 def _provider_fallback_warning(

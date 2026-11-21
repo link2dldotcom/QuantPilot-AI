@@ -48,6 +48,35 @@ def test_latest_completed_daily_end_date_uses_china_market_close_time():
     assert data_provider.latest_completed_daily_end_date(utc_after_close) == "20261119"
 
 
+def test_fetch_us_index_bars_normalizes_and_calculates_daily_change(monkeypatch):
+    observed = {}
+
+    def fake_index_us_daily_sina(symbol):
+        observed["symbol"] = symbol
+        return pd.DataFrame(
+            {
+                "date": ["2026-11-19", "2026-11-18"],
+                "close": ["110", "100"],
+            }
+        )
+
+    monkeypatch.setattr(
+        data_provider.ak, "index_us_daily_sina", fake_index_us_daily_sina
+    )
+
+    result = data_provider.fetch_us_index_bars(".INX")
+
+    assert observed["symbol"] == ".INX"
+    assert result.iloc[-1]["trade_date"] == pd.Timestamp("2026-11-19").date()
+    assert result.iloc[-1]["pct_change"] == pytest.approx(10)
+    assert result.attrs["data_source"] == "sina"
+
+
+def test_fetch_us_index_bars_rejects_unsupported_symbol():
+    with pytest.raises(ValueError, match="Unsupported"):
+        data_provider.fetch_us_index_bars(".RUT")
+
+
 def test_fetch_daily_bars_uses_current_akshare_history_api(monkeypatch):
     received = {}
 

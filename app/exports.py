@@ -4,7 +4,7 @@ from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-from app.schemas import BacktestOut
+from app.schemas import BacktestOut, IndustryRotationReviewOut
 
 
 def create_backtest_filename(result: BacktestOut) -> str:
@@ -117,6 +117,107 @@ def create_backtest_workbook(result: BacktestOut) -> BytesIO:
         trades.cell(row, 4).number_format = "0.0000"
         trades.cell(row, 5).number_format = '"¥"#,##0.00;[Red]-"¥"#,##0.00'
         trades.cell(row, 6).number_format = '0.00"%"'
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return output
+
+
+def create_industry_rotation_filename(result: IndustryRotationReviewOut) -> str:
+    return f"industry-rotation-{result.as_of_date.isoformat()}.xlsx"
+
+
+def create_industry_rotation_workbook(
+    result: IndustryRotationReviewOut,
+) -> BytesIO:
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "复盘汇总"
+    summary.append(["项目", "内容"])
+    summary.append(["查询日期", result.as_of_date.isoformat()])
+    summary.append(["数据来源", _safe_excel_text(result.data_source)])
+    summary.append(["资金单位", _safe_excel_text(result.flow_unit)])
+    summary.append(["行业数量", result.industry_count])
+    summary.append(["周期", "数据状态", "行业数量", "错误信息"])
+    for option in result.period_options:
+        status = result.period_status[option.key]
+        summary.append(
+            [
+                _safe_excel_text(option.label),
+                "可用" if status.available else "不可用",
+                status.industry_count,
+                _safe_excel_text(status.error or ""),
+            ]
+        )
+    summary.freeze_panes = "A2"
+    summary.column_dimensions["A"].width = 20
+    summary.column_dimensions["B"].width = 28
+    summary.column_dimensions["C"].width = 16
+    summary.column_dimensions["D"].width = 60
+
+    industries = workbook.create_sheet("行业轮动")
+    headers = ["行业", "行业指数", "成分股数", "领涨股", "领涨股涨幅 (%)"]
+    for option in result.period_options:
+        headers.extend(
+            [
+                f"{option.label}排名",
+                f"{option.label}涨跌幅 (%)",
+                f"{option.label}流入（亿元）",
+                f"{option.label}流出（亿元）",
+                f"{option.label}净流入（亿元）",
+            ]
+        )
+    headers.extend(["轮动状态（3/20日）", "资金状态（3/20日）"])
+    industries.append(headers)
+
+    for industry in result.industries:
+        row: list[str | int | float | None] = [
+            _safe_excel_text(industry.industry),
+            industry.industry_index,
+            industry.company_count,
+            _safe_excel_text(industry.leading_stock or ""),
+            industry.leading_stock_pct_change,
+        ]
+        for option in result.period_options:
+            metrics = industry.periods.get(option.key)
+            row.extend(
+                [
+                    metrics.rank if metrics else None,
+                    metrics.pct_change if metrics else None,
+                    metrics.inflow_yi if metrics else None,
+                    metrics.outflow_yi if metrics else None,
+                    metrics.net_inflow_yi if metrics else None,
+                ]
+            )
+        row.extend(
+            [
+                _safe_excel_text(industry.rotation_signal),
+                _safe_excel_text(industry.flow_signal),
+            ]
+        )
+        industries.append(row)
+
+    industries.freeze_panes = "A2"
+    industries.auto_filter.ref = industries.dimensions
+    for column in range(1, len(headers) + 1):
+        industries.column_dimensions[
+            industries.cell(row=1, column=column).column_letter
+        ].width = 18
+    industries.column_dimensions["A"].width = 22
+    industries.column_dimensions["D"].width = 18
+    rotation_signal_col = industries.cell(row=1, column=len(headers) - 1).column_letter
+    flow_signal_col = industries.cell(row=1, column=len(headers)).column_letter
+    industries.column_dimensions[rotation_signal_col].width = 24
+    industries.column_dimensions[flow_signal_col].width = 24
+
+    header_fill = PatternFill(fill_type="solid", fgColor="24364B")
+    header_font = Font(color="FFFFFF", bold=True)
+    for sheet, header_rows in ((summary, (1, 6)), (industries, (1,))):
+        for header_row in header_rows:
+            for cell in sheet[header_row]:
+                cell.fill = header_fill
+                cell.font = header_font
 
     output = BytesIO()
     workbook.save(output)

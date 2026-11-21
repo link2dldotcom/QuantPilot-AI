@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import logging
+import pandas as pd
 from app.data_provider import (
     EastmoneyCircuitOpenError,
     IntradayDataUnavailableError,
@@ -11,6 +12,8 @@ from app.data_provider import (
     fetch_main_board_chinext_stocks,
     fetch_stock_name,
     fetch_supplemental_factors,
+    fetch_us_index_bars,
+    latest_completed_daily_end_date,
 )
 from app.indicators import add_indicators
 from app.scoring import score_latest
@@ -99,6 +102,152 @@ def sync_market_index(db, end_date: str | None = None):
         "latest_date": str(frame.iloc[-1]["trade_date"]),
         "data_source": frame.attrs.get("data_source"),
         "warnings": warnings,
+    }
+
+
+def market_review_report():
+    us_index_specs = (
+        (".INX", "标普500"),
+        (".IXIC", "纳斯达克综合"),
+        (".DJI", "道琼斯工业"),
+    )
+    a_share_index_specs = (
+        ("000001", "上证综指"),
+        ("399001", "深证成指"),
+        ("399006", "创业板指"),
+        ("000300", "沪深300"),
+    )
+    end_date = latest_completed_daily_end_date()
+    start_date = (
+        datetime.strptime(end_date, "%Y%m%d").date() - timedelta(days=30)
+    ).strftime("%Y%m%d")
+    errors = []
+    a_share_frames = {}
+
+    for code, name in a_share_index_specs:
+        try:
+            a_share_frames[code] = fetch_market_index_bars(
+                code, start_date=start_date, end_date=end_date
+            )
+        except Exception as exc:
+            errors.append(
+                {"market": "A股", "symbol": code, "name": name, "message": str(exc)}
+            )
+
+    benchmark = a_share_frames.get("000001")
+    if benchmark is None or benchmark.empty:
+        raise RuntimeError("上证综指行情不可用，无法确定A股复盘日期")
+    trade_date = max(benchmark["trade_date"])
+    a_share_indices = []
+    for code, name in a_share_index_specs:
+        frame = a_share_frames.get(code)
+        if frame is None:
+            continue
+        latest = frame.loc[frame["trade_date"] == trade_date]
+        if latest.empty:
+            errors.append(
+                {
+                    "market": "A股",
+                    "symbol": code,
+                    "name": name,
+                    "message": f"缺少 {trade_date} 的指数收盘数据",
+                }
+            )
+            continue
+        row = latest.iloc[-1]
+        a_share_indices.append(
+            {
+                "symbol": code,
+                "name": name,
+                "trade_date": trade_date.isoformat(),
+                "close": float(row["close"]),
+                "pct_change": (
+                    None
+                    if pd.isna(row["pct_change"])
+                    else float(row["pct_change"])
+                ),
+                "data_source": frame.attrs.get("data_source", "unknown"),
+            }
+        )
+
+    us_indices = []
+    for symbol, name in us_index_specs:
+        try:
+            frame = fetch_us_index_bars(symbol)
+            previous_sessions = frame.loc[frame["trade_date"] < trade_date]
+            if previous_sessions.empty:
+                raise ValueError(
+                    f"没有早于A股交易日 {trade_date} 的美股交易日数据"
+                )
+            row = previous_sessions.iloc[-1]
+            us_indices.append(
+                {
+                    "symbol": symbol,
+                    "name": name,
+                    "trade_date": row["trade_date"].isoformat(),
+                    "close": float(row["close"]),
+                    "pct_change": (
+                        None
+                        if pd.isna(row["pct_change"])
+                        else float(row["pct_change"])
+                    ),
+                    "data_source": frame.attrs.get("data_source", "unknown"),
+                }
+            )
+        except Exception as exc:
+            errors.append(
+                {
+                    "market": "美股",
+                    "symbol": symbol,
+                    "name": name,
+                    "message": str(exc),
+                }
+            )
+
+    if not us_indices:
+        raise RuntimeError("美股指数行情不可用：" + "；".join(
+            item["message"] for item in errors if item["market"] == "美股"
+        ))
+
+    us_changes = [
+        item["pct_change"]
+        for item in us_indices
+        if item["pct_change"] is not None
+    ]
+    us_average_change = (
+        sum(us_changes) / len(us_changes) if us_changes else None
+    )
+    shanghai = next(
+        (item for item in a_share_indices if item["symbol"] == "000001"),
+        None,
+    )
+    a_share_change = shanghai["pct_change"] if shanghai else None
+    if us_average_change is None or a_share_change is None:
+        summary = "指数涨跌数据不完整，暂无法比较隔夜美股与A股表现。"
+        relative_change = None
+    else:
+        relative_change = a_share_change - us_average_change
+        if us_average_change > 0 and a_share_change > 0:
+            summary = "隔夜美股主要指数整体上涨，上证综指当日也上涨，方向一致。"
+        elif us_average_change < 0 and a_share_change < 0:
+            summary = "隔夜美股主要指数整体下跌，上证综指当日也下跌，方向一致。"
+        elif us_average_change > 0 and a_share_change <= 0:
+            summary = "隔夜美股主要指数整体上涨，但上证综指当日未跟涨。"
+        elif us_average_change < 0 and a_share_change >= 0:
+            summary = "隔夜美股主要指数整体下跌，上证综指当日表现相对抗跌。"
+        else:
+            summary = "隔夜美股主要指数整体接近平盘，A股方向参考自身指数表现。"
+
+    return {
+        "trade_date": trade_date.isoformat(),
+        "us_session_date": us_indices[0]["trade_date"],
+        "us_average_pct_change": us_average_change,
+        "a_share_benchmark_pct_change": a_share_change,
+        "relative_change_pct_points": relative_change,
+        "summary": summary,
+        "us_indices": us_indices,
+        "a_share_indices": a_share_indices,
+        "errors": errors,
     }
 
 
