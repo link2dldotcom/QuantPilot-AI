@@ -93,7 +93,6 @@ type MtfAdvice = {
   timeframes: {
     daily_bars: number
     hourly_bars: number
-    quarter_hour_bars: number
   }
   data_warning: string
 }
@@ -1766,7 +1765,7 @@ function BacktestView({ result, mtfAdvice, symbol, strategy, capital, costRate, 
   return (
     <>
       <section className="panel backtest-controls">
-        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>{strategy === 'ashare_mtf' ? '多周期分析参数' : '回测参数'}</h3><p>{strategy === 'ashare_mtf' ? '按需获取最新60M/15M行情，计算1D + 60M + 15M共振信号，不生成历史回测收益。' : strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
+        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>{strategy === 'ashare_mtf' ? '多周期分析参数' : '回测参数'}</h3><p>{strategy === 'ashare_mtf' ? '按需获取最新60M行情，计算1D + 60M共振信号，不生成历史回测收益。' : strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
         <div className="control-fields">
           <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option><option value="ashare_mtf">多周期共振交易</option></select></label>
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
@@ -1778,7 +1777,7 @@ function BacktestView({ result, mtfAdvice, symbol, strategy, capital, costRate, 
           </> : strategy === 'oversold_rebound' ? <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span> : <span className="backtest-cost-note">分钟行情按需获取 · 信号不自动下单</span>}
           <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? (strategy === 'ashare_mtf' ? '分析中…' : '回测计算中…') : strategy === 'ashare_mtf' ? '运行多周期分析' : '运行回测'}</button>
         </div>
-        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : strategy === 'ashare_mtf' ? <><span>周期</span>日线 + 60M + 15M <i /> <span>入场</span>大盘/趋势/缩量回调/15M确认 <i /> <span>批量筛选</span>不调用分钟行情</> : <><span>入场</span>布林下轨 + KDJ + MACD + 缩量 <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损 <i /> <span>基本面过滤</span>待外部数据接入</>}</div>
+        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : strategy === 'ashare_mtf' ? <><span>周期</span>日线 + 60M <i /> <span>入场</span>大盘/趋势/60M缩量回调 <i /> <span>批量筛选</span>不调用分钟行情</> : <><span>MACD</span>历史回测日线 / 今日建议60M <i /> <span>入场</span>布林下轨 + KDJ + 缩量 + CCI <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损</>}</div>
       </section>
 
       {strategy === 'ashare_mtf' ? (
@@ -1822,7 +1821,7 @@ function BacktestView({ result, mtfAdvice, symbol, strategy, capital, costRate, 
             <aside className="panel backtest-method">
               <PanelHeading title="策略规则" subtitle="本次回测使用的执行假设" />
               <div className="rule-list"><div><span className="rule-index">01</span><p><strong>入场条件</strong><small>{result.entry_rule}</small></p></div><div><span className="rule-index">02</span><p><strong>离场条件</strong><small>{result.exit_rule}</small></p></div><div><span className="rule-index">03</span><p><strong>成交方式</strong><small>信号次日开盘 · 单标的全仓</small></p></div><div><span className="rule-index">04</span><p><strong>交易成本</strong><small>买卖每边 {formatNumber(result.cost_per_side_pct, 3)}%</small></p></div></div>
-              <div className="disclaimer"><strong>结果说明</strong><p>{result.strategy === 'oversold_rebound' ? '回测按日线信号次日开盘成交，采用100股整手及固定佣金、印花税、滑点；历史财报、ST及停牌标记未作为点时过滤条件，需接入对应历史数据后方可完整应用。' : '推荐条件按当前历史区间收益择优，可能过拟合，不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。'}</p></div>
+              <div className="disclaimer"><strong>结果说明</strong><p>{result.strategy === 'oversold_rebound' ? '历史回测按日线 MACD 信号及日线信号次日开盘成交；今日操作建议的 MACD 条件使用已完成的 60 分钟 K 线。分钟线不可用时不会以日线 MACD 替代买入判断。采用100股整手及固定佣金、印花税、滑点；历史财报、ST及停牌标记未作为点时过滤条件。' : '推荐条件按当前历史区间收益择优，可能过拟合，不代表未来收益。当前不模拟停牌、涨跌停无法成交、整手约束及滑点。'}</p></div>
             </aside>
           </section>
         </>
@@ -1884,7 +1883,7 @@ function MtfAdvicePanel({ advice }: { advice: MtfAdvice | null }) {
       <p>{advice.detail}</p>
       <div className="today-advice-meta">
         <span>日线缓存至 {advice.daily_data_date}</span>
-        <span>已用K线：日线 {advice.timeframes.daily_bars} / 60M {advice.timeframes.hourly_bars} / 15M {advice.timeframes.quarter_hour_bars}</span>
+        <span>已用K线：日线 {advice.timeframes.daily_bars} / 60M {advice.timeframes.hourly_bars}</span>
         <span>持仓 {formatNumber(advice.position_quantity, 0)} 股</span>
         {advice.suggested_quantity > 0 && <span>人工前置核验通过后参考试探仓 {formatNumber(advice.suggested_quantity, 0)} 股</span>}
       </div>

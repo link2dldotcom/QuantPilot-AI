@@ -22,10 +22,12 @@ COLUMN_MAP = {
 
 CHINA_TIMEZONE = timezone(timedelta(hours=8))
 _EASTMONEY_COOLDOWN_SECONDS = (300, 600, 1200, 2400)
+_EASTMONEY_MIN_INTERVAL_SECONDS = 1.0
 _eastmoney_state_lock = threading.Lock()
 _eastmoney_request_lock = threading.Lock()
 _eastmoney_cooldown_until = 0.0
 _eastmoney_failure_streak = 0
+_eastmoney_last_request_at: float | None = None
 
 
 class EastmoneyCircuitOpenError(RuntimeError):
@@ -66,11 +68,23 @@ def _eastmoney_cooldown_message() -> str:
 
 def _call_eastmoney(fetch):
     global _eastmoney_cooldown_until, _eastmoney_failure_streak
+    global _eastmoney_last_request_at
 
     with _eastmoney_request_lock:
         with _eastmoney_state_lock:
             if time.monotonic() < _eastmoney_cooldown_until:
                 raise EastmoneyCircuitOpenError(_eastmoney_cooldown_message())
+
+        now = time.monotonic()
+        if _eastmoney_last_request_at is not None:
+            wait = (
+                _eastmoney_last_request_at
+                + _EASTMONEY_MIN_INTERVAL_SECONDS
+                - now
+            )
+            if wait > 0:
+                time.sleep(wait)
+        _eastmoney_last_request_at = time.monotonic()
 
         try:
             result = fetch()

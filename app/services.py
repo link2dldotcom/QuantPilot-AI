@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import logging
 from app.data_provider import (
+    EastmoneyCircuitOpenError,
     fetch_active_sectors,
     fetch_daily_bars,
     fetch_intraday_bars,
@@ -375,6 +376,7 @@ def backtest_symbol(
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
     strategy: str = "score_threshold",
+    include_intraday_advice: bool = False,
 ):
     bars = load_bars(db, symbol)
     if bars.empty:
@@ -383,12 +385,37 @@ def backtest_symbol(
     market_index_bars = load_market_index_bars(db, BENCHMARK_INDEX_CODE)
     position_quantity = stock.quantity if stock else 0
     if strategy == "oversold_rebound":
+        hourly_bars = None
+        hourly_advice_as_of = None
+        hourly_advice_warning = None
+        if include_intraday_advice:
+            hourly_advice_as_of = datetime.now(CHINA_TIMEZONE)
+            hourly_start = (
+                hourly_advice_as_of - timedelta(days=90)
+            ).strftime("%Y-%m-%d 09:30:00")
+            try:
+                hourly_bars = fetch_intraday_bars(
+                    symbol,
+                    "60",
+                    start_date=hourly_start,
+                    end_date=hourly_advice_as_of.strftime("%Y-%m-%d %H:%M:%S"),
+                )
+            except (EastmoneyCircuitOpenError, ValueError) as exc:
+                hourly_advice_warning = str(exc)
+                logger.warning(
+                    "60-minute MACD unavailable for %s: %s",
+                    symbol,
+                    exc,
+                )
         result = backtest_oversold_rebound(
             bars,
             initial_capital=initial_capital,
             position_quantity=position_quantity,
             cost_price=stock.cost_price if stock else None,
             market_index_bars=market_index_bars,
+            hourly_bars=hourly_bars,
+            hourly_advice_as_of=hourly_advice_as_of,
+            hourly_advice_warning=hourly_advice_warning,
         )
     elif strategy == "score_threshold":
         result = backtest_bars(
@@ -415,31 +442,23 @@ def analyze_ashare_mtf_symbol(
     symbol: str,
     initial_capital: float = 100_000,
 ):
-    """Fetch recent minute bars on demand and evaluate the latest MTF setup."""
+    """Fetch recent hourly bars on demand and evaluate the latest MTF setup."""
     daily_bars = load_bars(db, symbol)
     if daily_bars.empty:
         raise ValueError(f"No stored daily bars for {symbol}; sync data first")
 
     now = datetime.now(CHINA_TIMEZONE)
     hourly_start = (now - timedelta(days=180)).strftime("%Y-%m-%d 09:30:00")
-    quarter_start = (now - timedelta(days=45)).strftime("%Y-%m-%d 09:30:00")
     hourly_bars = fetch_intraday_bars(
         symbol,
         "60",
         start_date=hourly_start,
         end_date=now.strftime("%Y-%m-%d %H:%M:%S"),
     )
-    quarter_hour_bars = fetch_intraday_bars(
-        symbol,
-        "15",
-        start_date=quarter_start,
-        end_date=now.strftime("%Y-%m-%d %H:%M:%S"),
-    )
     stock = db.get(Stock, symbol)
     result = evaluate_ashare_mtf(
         daily_bars,
         hourly_bars,
-        quarter_hour_bars,
         load_market_index_bars(db, BENCHMARK_INDEX_CODE),
         now=now,
         position_quantity=stock.quantity if stock else 0,

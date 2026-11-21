@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 import app.oversold_backtest as oversold
+from app import services
 from app.oversold_backtest import (
     add_oversold_indicators,
     backtest_oversold_rebound,
@@ -64,6 +65,42 @@ def test_oversold_indicators_and_empty_backtest_return_expected_fields():
     assert result["fundamental_filter_applied"] is False
     assert len(result["chart_data"]) == 60
     assert result["total_return_pct"] == 0
+    macd_check = next(
+        check for check in result["today_advice"]["checks"] if "MACD" in check["name"]
+    )
+    assert macd_check["passed"] is None
+    assert "60分钟" in macd_check["description"]
+
+
+def test_hourly_macd_context_uses_only_completed_bars_through_signal_date():
+    times = pd.date_range(end="2025-01-03 14:00", periods=80, freq="h")
+    hourly = pd.DataFrame(
+        {
+            "trade_time": [
+                *times,
+                pd.Timestamp("2025-01-03 14:30"),
+                pd.Timestamp("2025-01-04 09:30"),
+            ],
+            "close": [*range(80, 0, -1), 500, 1000],
+        }
+    )
+
+    context = oversold._hourly_macd_context(
+        hourly,
+        signal_date=pd.Timestamp("2025-01-03").date(),
+        as_of=pd.Timestamp("2025-01-03 15:00", tz="Asia/Shanghai"),
+    )
+
+    completed = hourly[
+        (hourly["trade_time"].dt.date <= pd.Timestamp("2025-01-03").date())
+        & (hourly["trade_time"] + pd.Timedelta(minutes=60) <= pd.Timestamp("2025-01-03 15:00"))
+    ]
+    close = completed["close"]
+    dif = close.ewm(span=10, adjust=False, min_periods=10).mean() - close.ewm(
+        span=21, adjust=False, min_periods=21
+    ).mean()
+    histogram = (dif - dif.ewm(span=7, adjust=False, min_periods=7).mean()) * 2
+    assert context == pytest.approx((dif.iloc[-1], histogram.iloc[-2], histogram.iloc[-1]))
 
 
 def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
@@ -89,6 +126,17 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     prepared.loc[59, "dif"] = -0.01
     prepared.loc[59, "ma10_vol"] = 1200
     prepared.loc[59, "ma50_vol"] = 1500
+    prepared.loc[58, "cci20"] = -120
+    prepared.loc[59, "cci20"] = -110
+    prepared.loc[58, "dif"] = 0.01
+    prepared.loc[59, "dif"] = 0.01
+    prepared.loc[58, "macd_hist"] = 0.2
+    prepared.loc[59, "macd_hist"] = 0.1
+    monkeypatch.setattr(
+        oversold,
+        "_hourly_macd_context",
+        lambda bars, signal_date, as_of: (-0.01, -0.2, -0.1),
+    )
     prepared.loc[59, "buy_signal"] = True
     monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
 
@@ -96,8 +144,14 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     no_position = backtest_oversold_rebound(
         frame,
         market_index_bars=index_bars,
+        hourly_bars=pd.DataFrame(),
     )
     assert no_position["today_advice"]["action"] == "buy"
+    macd_check = next(
+        check for check in no_position["today_advice"]["checks"] if "MACD" in check["name"]
+    )
+    assert macd_check["passed"] is True
+    assert "60M DIF" in macd_check["description"]
     assert no_position["today_advice"]["checks"][4]["passed"] is True
     assert no_position["today_advice"]["signal_date"] == "2025-03-01"
     assert all(
@@ -124,9 +178,48 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     blocked_entry = backtest_oversold_rebound(
         frame,
         market_index_bars=blocked_index_bars,
+        hourly_bars=pd.DataFrame(),
     )
     assert blocked_entry["today_advice"]["action"] == "wait"
     assert blocked_entry["today_advice"]["checks"][4]["passed"] is False
+
+
+def test_backtest_symbol_fetches_hourly_data_only_when_advice_is_requested(monkeypatch):
+    hourly_bars = pd.DataFrame(
+        {"trade_time": [pd.Timestamp("2025-01-03 14:00")], "close": [10.0]}
+    )
+    fetches = []
+    received = {}
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: _bars())
+    monkeypatch.setattr(
+        services,
+        "load_market_index_bars",
+        lambda db, code: pd.DataFrame(),
+    )
+    monkeypatch.setattr(services, "fetch_intraday_bars", lambda *args, **kwargs: (
+        fetches.append((args, kwargs)) or hourly_bars
+    ))
+    monkeypatch.setattr(
+        services,
+        "backtest_oversold_rebound",
+        lambda bars, **kwargs: received.update(kwargs) or {"today_advice": {}},
+    )
+    db = type("FakeDb", (), {"get": lambda self, model, symbol: None})()
+
+    services.backtest_symbol(db, "600001", strategy="oversold_rebound")
+    assert fetches == []
+
+    services.backtest_symbol(
+        db,
+        "600001",
+        strategy="oversold_rebound",
+        include_intraday_advice=True,
+    )
+
+    assert len(fetches) == 1
+    assert fetches[0][0] == ("600001", "60")
+    assert received["hourly_bars"] is hourly_bars
+    assert received["hourly_advice_as_of"] is not None
 
 
 def test_oversold_strategy_fills_on_next_open_and_applies_exit_costs(monkeypatch):

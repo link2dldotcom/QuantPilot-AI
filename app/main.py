@@ -188,6 +188,7 @@ def backtest(
             entry_score_threshold,
             exit_score_threshold,
             strategy,
+            include_intraday_advice=(strategy == "oversold_rebound"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

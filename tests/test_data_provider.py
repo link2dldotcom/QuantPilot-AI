@@ -11,10 +11,12 @@ def reset_eastmoney_circuit_breaker():
     with data_provider._eastmoney_state_lock:
         data_provider._eastmoney_cooldown_until = 0.0
         data_provider._eastmoney_failure_streak = 0
+        data_provider._eastmoney_last_request_at = None
     yield
     with data_provider._eastmoney_state_lock:
         data_provider._eastmoney_cooldown_until = 0.0
         data_provider._eastmoney_failure_streak = 0
+        data_provider._eastmoney_last_request_at = None
 
 
 def test_latest_completed_daily_end_date_uses_china_market_close_time():
@@ -297,6 +299,30 @@ def test_eastmoney_cooldown_grows_to_forty_minutes(monkeypatch):
 
     assert data_provider._call_eastmoney(lambda: "recovered") == "recovered"
     assert data_provider._eastmoney_failure_streak == 0
+
+
+def test_eastmoney_calls_are_spaced_by_minimum_interval(monkeypatch):
+    now = [0.0]
+    request_times = []
+    sleep_durations = []
+
+    monkeypatch.setattr(data_provider.time, "monotonic", lambda: now[0])
+
+    def fake_sleep(duration):
+        sleep_durations.append(duration)
+        now[0] += duration
+
+    def fetch():
+        request_times.append(now[0])
+        return "ok"
+
+    monkeypatch.setattr(data_provider.time, "sleep", fake_sleep)
+
+    assert data_provider._call_eastmoney(fetch) == "ok"
+    assert data_provider._call_eastmoney(fetch) == "ok"
+
+    assert request_times == [0.0, data_provider._EASTMONEY_MIN_INTERVAL_SECONDS]
+    assert sleep_durations == [data_provider._EASTMONEY_MIN_INTERVAL_SECONDS]
 
 
 def test_fetch_market_index_bars_normalizes_eastmoney_history(monkeypatch):

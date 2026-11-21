@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import backtrader as bt
@@ -17,6 +18,7 @@ COMMISSION_RATE = 0.00025
 STAMP_TAX_RATE = 0.0005
 SLIPPAGE_RATE = 0.001
 LOT_SIZE = 100
+CHINA_TIMEZONE = timezone(timedelta(hours=8))
 
 
 def passes_fundamental_filter(
@@ -136,6 +138,47 @@ def add_oversold_indicators(bars: pd.DataFrame) -> pd.DataFrame:
     data["sell_cci_overbought"] = (data["cci20"] > 100).fillna(False)
     data["touch_mid"] = (data["high"] >= data["mb"]).fillna(False)
     return data
+
+
+def _hourly_macd_context(
+    bars: pd.DataFrame | None,
+    signal_date: Any,
+    as_of: datetime | None,
+) -> tuple[float, float, float] | None:
+    if bars is None or bars.empty:
+        return None
+    required = ("trade_time", "close")
+    if any(column not in bars.columns for column in required):
+        return None
+
+    data = bars.loc[:, required].copy()
+    data["trade_time"] = pd.to_datetime(data["trade_time"], errors="coerce")
+    data["close"] = pd.to_numeric(data["close"], errors="coerce")
+    data = (
+        data.dropna(subset=list(required))
+        .sort_values("trade_time")
+        .drop_duplicates("trade_time", keep="last")
+    )
+    signal_day = pd.Timestamp(signal_date).date()
+    current = pd.Timestamp(as_of or datetime.now(CHINA_TIMEZONE))
+    if current.tzinfo is not None:
+        current = current.tz_convert(CHINA_TIMEZONE).tz_localize(None)
+    data = data[
+        (data["trade_time"].dt.date <= signal_day)
+        & (data["trade_time"] + pd.Timedelta(minutes=60) <= current)
+    ]
+    if len(data) < 2:
+        return None
+    close = data["close"]
+    fast = close.ewm(span=10, adjust=False, min_periods=10).mean()
+    slow = close.ewm(span=21, adjust=False, min_periods=21).mean()
+    dif = fast - slow
+    dea = dif.ewm(span=7, adjust=False, min_periods=7).mean()
+    macd_hist = (dif - dea) * 2
+    values = (dif.iloc[-1], macd_hist.iloc[-2], macd_hist.iloc[-1])
+    if any(pd.isna(value) for value in values) or not np.isfinite(values).all():
+        return None
+    return float(values[0]), float(values[1]), float(values[2])
 
 
 class AShareCommission(bt.CommInfoBase):
@@ -343,6 +386,9 @@ def backtest_oversold_rebound(
     position_quantity: int = 0,
     cost_price: float | None = None,
     market_index_bars: pd.DataFrame | None = None,
+    hourly_bars: pd.DataFrame | None = None,
+    hourly_advice_as_of: datetime | None = None,
+    hourly_advice_warning: str | None = None,
 ) -> dict[str, Any]:
     """Run the specified long-only strategy on an OHLCV DataFrame."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -461,6 +507,7 @@ def backtest_oversold_rebound(
     return {
         "strategy": "oversold_rebound",
         "entry_rule": (
+            "历史回测使用日线MACD；今日建议使用60M MACD。"
             "BOLL下轨支撑 + KDJ超卖拐头 + MACD绿柱缩短 + 成交量低于10/50日均量"
             " + CCI(20)<-100且当日较前日回升；"
             "且上证综指收盘高于MA20或当日跌幅小于1.5%"
@@ -483,7 +530,17 @@ def backtest_oversold_rebound(
         "stamp_tax_rate_pct": STAMP_TAX_RATE * 100,
         "slippage_rate_pct": SLIPPAGE_RATE * 100,
         "fundamental_filter_applied": False,
-        "today_advice": _oversold_today_advice(data, position_quantity, cost_price),
+        "today_advice": _oversold_today_advice(
+            data,
+            position_quantity,
+            cost_price,
+            _hourly_macd_context(
+                hourly_bars,
+                data.iloc[-1]["trade_date"],
+                hourly_advice_as_of,
+            ),
+            hourly_advice_warning,
+        ),
         "start_date": _date_key(data.iloc[0]["trade_date"]),
         "end_date": _date_key(data.iloc[-1]["trade_date"]),
         "trades": trades,
@@ -495,6 +552,8 @@ def _oversold_today_advice(
     data: pd.DataFrame,
     position_quantity: int,
     cost_price: float | None,
+    hourly_macd: tuple[float, float, float] | None,
+    hourly_macd_warning: str | None = None,
 ) -> dict[str, Any]:
     latest = data.iloc[-1]
     previous = data.iloc[-2]
@@ -509,9 +568,11 @@ def _oversold_today_advice(
     a_passed = float(latest["low"]) <= lower_band_limit and float(latest["close"]) < float(latest["mb"])
     b_passed = j_oversold and float(latest["j"]) > float(previous["j"])
     c_passed = (
-        float(latest["dif"]) < 0
-        and float(latest["macd_hist"]) < 0
-        and float(latest["macd_hist"]) > float(previous["macd_hist"])
+        None
+        if hourly_macd is None
+        else hourly_macd[0] < 0
+        and hourly_macd[2] < 0
+        and hourly_macd[2] > hourly_macd[1]
     )
     d_passed = (
         float(latest["volume"]) < float(latest["ma10_vol"])
@@ -530,6 +591,16 @@ def _oversold_today_advice(
         and float(cci) > float(previous_cci)
     )
     cci_overbought = bool(latest.get("sell_cci_overbought", False))
+    advice_stock_buy_signal = bool(
+        a_passed
+        and b_passed
+        and c_passed is True
+        and d_passed
+        and cci_oversold_turn
+    )
+    advice_buy_signal = bool(
+        advice_stock_buy_signal and latest["market_buy_allowed"]
+    )
     if pd.isna(cci):
         cci_description = "CCI(20) 数据不足"
     else:
@@ -537,6 +608,18 @@ def _oversold_today_advice(
             f"CCI(20) 前日{float(previous_cci):.1f} → 当日{float(cci):.1f}；"
             "买入需由-100以下回升"
         )
+    if hourly_macd is None:
+        macd_description = (
+            "未取得足够的已完成60分钟K线，今日建议不以日线MACD替代。"
+        )
+    else:
+        macd_description = (
+            f"60M DIF {hourly_macd[0]:.4f}；MACD柱前根"
+            f"{hourly_macd[1]:.4f} → 最新{hourly_macd[2]:.4f}；"
+            "需DIF、柱体均在零轴下且绿柱缩短"
+        )
+    if hourly_macd_warning:
+        macd_description = f"{macd_description} 获取失败：{hourly_macd_warning}"
     checks = [
         {
             "name": "A 空间：逼近布林下轨",
@@ -555,13 +638,9 @@ def _oversold_today_advice(
             ),
         },
         {
-            "name": "C MACD：空头动能衰减",
+            "name": "C MACD（60M）：空头动能衰减",
             "passed": c_passed,
-            "description": (
-                f"DIF {float(latest['dif']):.4f}；MACD柱前日"
-                f"{float(previous['macd_hist']):.4f} → 当日{float(latest['macd_hist']):.4f}；"
-                "需DIF、柱体均在零轴下且绿柱缩短"
-            ),
+            "description": macd_description,
         },
         {
             "name": "D 成交量：低于短中期均量",
@@ -597,13 +676,19 @@ def _oversold_today_advice(
         }
 
     if position_quantity == 0:
-        if bool(latest["stock_buy_signal"]) and not bool(latest["market_buy_allowed"]):
+        if hourly_macd is None:
+            return advice(
+                "wait",
+                "60分钟MACD数据不可用",
+                "历史回测仍使用日线MACD；今日建议因缺少60分钟MACD数据，不生成买入信号。",
+            )
+        if advice_stock_buy_signal and not bool(latest["market_buy_allowed"]):
             return advice(
                 "wait",
                 "大盘过滤未通过，暂停买入",
                 "个股A-D抄底条件已满足，但上证综指未满足市场过滤条件或指数数据不可用，按规则暂停新买入。",
             )
-        if bool(latest["buy_signal"]):
+        if advice_buy_signal:
             return advice(
                 "buy",
                 "出现策略买入信号",

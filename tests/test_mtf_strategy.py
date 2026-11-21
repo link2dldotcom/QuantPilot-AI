@@ -44,7 +44,6 @@ def test_mtf_analysis_does_not_buy_when_required_external_filters_are_unknown():
     result = evaluate_ashare_mtf(
         daily,
         _bars(80, "2025-01-03 14:00", "1h"),
-        _bars(80, "2025-01-03 14:00", "15min"),
         index,
         now=now,
     )
@@ -54,6 +53,8 @@ def test_mtf_analysis_does_not_buy_when_required_external_filters_are_unknown():
     assert result["chart_setup"] is False
     assert result["signal_date"] == "2025-01-03"
     assert result["timeframes"]["hourly_bars"] == 79
+    assert "quarter_hour_bars" not in result["timeframes"]
+    assert all(not item["name"].startswith("15M") for item in result["checks"])
     assert next(item for item in result["checks"] if item["name"] == "板块热度")[
         "passed"
     ] is None
@@ -66,14 +67,13 @@ def test_mtf_analysis_requires_sufficient_history():
         .rename(columns={"trade_time": "trade_date"})
     )
     hourly = _bars(80, "2025-01-03 14:00", "1h")
-    quarter = _bars(80, "2025-01-03 14:00", "15min")
     index = pd.DataFrame(columns=["trade_date", "close"])
 
     with pytest.raises(ValueError, match="Insufficient MTF history"):
-        evaluate_ashare_mtf(daily, hourly, quarter, index)
+        evaluate_ashare_mtf(daily, hourly, index)
 
 
-def test_mtf_service_fetches_intraday_periods_on_demand(monkeypatch):
+def test_mtf_service_fetches_only_hourly_bars(monkeypatch):
     calls = []
     stock = SimpleNamespace(name="示例股份", quantity=200, cost_price=10.0)
     monkeypatch.setattr(
@@ -95,7 +95,7 @@ def test_mtf_service_fetches_intraday_periods_on_demand(monkeypatch):
     monkeypatch.setattr(
         services,
         "evaluate_ashare_mtf",
-        lambda daily, hourly, quarter, index, **kwargs: {
+        lambda daily, hourly, index, **kwargs: {
             "strategy": "ashare_mtf",
             "signal_date": "2025-01-03",
             "action": "wait",
@@ -108,7 +108,7 @@ def test_mtf_service_fetches_intraday_periods_on_demand(monkeypatch):
         initial_capital=50_000,
     )
 
-    assert [call[1] for call in calls] == ["60", "15"]
+    assert [call[1] for call in calls] == ["60"]
     assert all(call[0] == "600001" for call in calls)
     assert result["stock_name"] == "示例股份"
     assert result["daily_data_date"] == "2025-01-03"

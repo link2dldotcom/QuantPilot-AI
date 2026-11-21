@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -55,63 +55,6 @@ def _check(name: str, passed: bool | None, description: str) -> dict:
     return {"name": name, "passed": passed, "description": description}
 
 
-def _is_bullish_candle(data: pd.DataFrame) -> bool:
-    if len(data) < 3:
-        return False
-    latest = data.iloc[-1]
-    previous = data.iloc[-2]
-    two_bars_back = data.iloc[-3]
-    body = abs(float(latest["close"]) - float(latest["open"]))
-    lower_wick = min(float(latest["open"]), float(latest["close"])) - float(latest["low"])
-    hammer = lower_wick >= max(body * 2, float(latest["close"]) * 0.003)
-    engulfing = (
-        float(previous["close"]) < float(previous["open"])
-        and float(latest["close"]) > float(latest["open"])
-        and float(latest["open"]) <= float(previous["close"])
-        and float(latest["close"]) >= float(previous["open"])
-    )
-    first_body_midpoint = (
-        float(two_bars_back["open"]) + float(two_bars_back["close"])
-    ) / 2
-    morning_star = (
-        float(two_bars_back["close"]) < float(two_bars_back["open"])
-        and abs(float(previous["close"]) - float(previous["open"]))
-        < abs(float(two_bars_back["close"]) - float(two_bars_back["open"])) * 0.5
-        and float(latest["close"]) > float(latest["open"])
-        and float(latest["close"]) > first_body_midpoint
-    )
-    return bool(hammer or engulfing or morning_star)
-
-
-def _bottom_divergence(data: pd.DataFrame) -> bool:
-    if len(data) < 12:
-        return False
-    prior = data.iloc[-12:-2]
-    prior_low_index = prior["low"].idxmin()
-    current = data.iloc[-1]
-    return bool(
-        float(current["low"]) < float(data.loc[prior_low_index, "low"])
-        and float(current["dif"]) > float(data.loc[prior_low_index, "dif"])
-    )
-
-
-def _second_golden_cross(data: pd.DataFrame) -> bool:
-    if len(data) < 22:
-        return False
-    dif = data["dif"]
-    dea = data["dea"]
-    crosses_up = (dif > dea) & (dif.shift(1) <= dea.shift(1))
-    crosses_down = (dif < dea) & (dif.shift(1) >= dea.shift(1))
-    previous_crosses = crosses_up.iloc[-21:-1]
-    if not bool(crosses_up.iloc[-1]) or float(dif.iloc[-1]) >= 0:
-        return False
-    earlier = len(data) - 21 + np.flatnonzero(previous_crosses.to_numpy())
-    return any(
-        bool(crosses_down.iloc[position + 1 : -1].any())
-        for position in earlier
-    )
-
-
 def _daily_volume_expansion(daily: pd.DataFrame) -> bool:
     if len(daily) < 25:
         return False
@@ -128,14 +71,13 @@ def _daily_volume_expansion(daily: pd.DataFrame) -> bool:
 def evaluate_ashare_mtf(
     daily_bars: pd.DataFrame,
     hourly_bars: pd.DataFrame,
-    quarter_hour_bars: pd.DataFrame,
     market_index_bars: pd.DataFrame,
     *,
     now: datetime | None = None,
     position_quantity: int = 0,
     initial_capital: float = 100_000,
 ) -> dict:
-    """Evaluate the short-swing 1D + 60M + 15M A-share setup."""
+    """Evaluate the short-swing 1D + 60M A-share setup."""
     if position_quantity < 0:
         raise ValueError("position_quantity must not be negative")
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -143,11 +85,9 @@ def evaluate_ashare_mtf(
 
     daily = _with_indicators(daily_bars, intraday=False)
     hourly = _with_indicators(hourly_bars, intraday=True)
-    quarter = _with_indicators(quarter_hour_bars, intraday=True)
-    if len(daily) < 60 or len(hourly) < 60 or len(quarter) < 26:
+    if len(daily) < 60 or len(hourly) < 60:
         raise ValueError(
-            "Insufficient MTF history: need 60 daily, 60 hourly, and "
-            "26 15-minute bars"
+            "Insufficient MTF history: need at least 60 daily and 60 hourly bars"
         )
 
     current = now or datetime.now(CHINA_TIMEZONE)
@@ -155,23 +95,17 @@ def evaluate_ashare_mtf(
         current = current.astimezone(CHINA_TIMEZONE).replace(tzinfo=None)
     else:
         current = current.replace(tzinfo=None)
-    current_date = current.date()
-    current_time = current.time()
     completed_hourly = hourly[
         hourly["trade_time"] + pd.Timedelta(minutes=60) <= pd.Timestamp(current)
     ]
-    completed_quarter = quarter[
-        quarter["trade_time"] + pd.Timedelta(minutes=15) <= pd.Timestamp(current)
-    ]
-    if completed_hourly.empty or completed_quarter.empty:
-        raise ValueError("No completed 60-minute and 15-minute bars are available")
+    if completed_hourly.empty:
+        raise ValueError("No completed 60-minute bars are available")
     hourly = completed_hourly.reset_index(drop=True)
-    quarter = completed_quarter.reset_index(drop=True)
 
     latest_daily = daily.iloc[-1]
     latest_hourly = hourly.iloc[-1]
     previous_hourly = hourly.iloc[-2]
-    latest_quarter = quarter.iloc[-1]
+    current_date = current.date()
 
     index = market_index_bars.copy()
     if not {"trade_date", "close"}.issubset(index.columns):
@@ -243,26 +177,6 @@ def evaluate_ashare_mtf(
         > float(previous_hourly["macd_hist"])
     )
 
-    in_trading_window = bool(
-        current_time >= time(10, 30) and current_time < time(14, 45)
-    )
-    current_day_bars = quarter[
-        quarter["trade_time"].dt.date == current_date
-    ].reset_index(drop=True)
-    current_day_is_live = not current_day_bars.empty
-    macd_turn = bool(
-        _bottom_divergence(quarter)
-        or _second_golden_cross(quarter)
-    )
-    breakout = bool(
-        len(quarter) >= 6
-        and float(latest_quarter["close"]) > float(latest_quarter["ema20"])
-        and float(latest_quarter["close"])
-        > float(quarter["high"].iloc[-6:-1].max())
-        and float(latest_quarter["volume"]) > float(latest_quarter["volume_ma10"])
-    )
-    bullish_candle = _is_bullish_candle(quarter)
-
     checks = [
         _check(
             "大盘环境",
@@ -280,14 +194,6 @@ def evaluate_ashare_mtf(
         _check("60M回调支撑", near_support, "回踩EMA20/EMA60附近，且收盘未明显跌破支撑"),
         _check("60M回调缩量", volume_contraction, "最近3根60M均量低于前期峰值量的50%"),
         _check("60M空头动能衰减", hourly_momentum, "MACD绿柱为负且较前一根缩短"),
-        _check(
-            "15M操作时段",
-            in_trading_window and current_day_is_live,
-            "仅分析当日10:30至14:45之前的已完成15M K线",
-        ),
-        _check("15M MACD转强", macd_turn, "零轴下方底背离或MACD金叉确认"),
-        _check("15M放量突破EMA20", breakout, "需放量突破近5根高点并重新站上EMA20"),
-        _check("15M止跌K线", bullish_candle, "需出现长下影线或看涨吞没"),
         _check("公告与ST风险", None, "未接入点时公告、ST、停牌与解禁信息，请人工核验"),
     ]
 
@@ -302,7 +208,7 @@ def evaluate_ashare_mtf(
     suggested_quantity = 0
 
     if chart_setup and position_quantity == 0:
-        entry_price = float(latest_quarter["close"])
+        entry_price = float(latest_hourly["close"])
         risk_per_share = entry_price - support * 0.98
         if risk_per_share > 0:
             trial_budget = initial_capital * 0.5
@@ -314,22 +220,6 @@ def evaluate_ashare_mtf(
     if position_quantity > 0:
         trail_broken = float(latest_hourly["close"]) < float(latest_hourly["ema20"])
         hard_stop = float(latest_hourly["close"]) < support * 0.98
-        latest_daily_volume_peak = (
-            len(daily) >= 21
-            and float(latest_daily["volume"]) > float(daily["volume"].iloc[-21:-1].max())
-        )
-        daily_body = abs(float(latest_daily["close"]) - float(latest_daily["open"]))
-        upper_wick = float(latest_daily["high"]) - max(
-            float(latest_daily["open"]),
-            float(latest_daily["close"]),
-        )
-        stagnant_or_upper_shadow = (
-            latest_daily_volume_peak
-            and (
-                abs(float(latest_daily["close"]) / float(latest_daily["open"]) - 1) < 0.005
-                or upper_wick >= max(daily_body * 1.5, float(latest_daily["close"]) * 0.003)
-            )
-        )
         if hard_stop:
             action, title = "sell", "跌破60M支撑止损"
             detail = "收盘低于60M支撑2%以上；A股T+1下按下一交易日计划评估止损。"
@@ -338,27 +228,20 @@ def evaluate_ashare_mtf(
             action, title = "sell", "跌破60M EMA20"
             detail = "60M收盘跌破EMA20，趋势止盈条件触发；按下一交易日计划评估退出。"
             suggested_quantity = position_quantity
-        elif stagnant_or_upper_shadow and float(latest_quarter["close"]) < float(latest_quarter["ema20"]):
-            action, title = "reduce", "放量滞涨且15M失守EMA20"
-            detail = "冲高放量滞涨后15M跌破EMA20，建议评估减仓约50%。"
-            suggested_quantity = min(
-                position_quantity,
-                max(LOT_SIZE, (position_quantity // 2 // LOT_SIZE) * LOT_SIZE),
-            )
         else:
             action, title = "hold", "60M趋势未破"
             detail = "持仓暂未触发本策略退出条件，继续以60M EMA20跟踪。"
     elif chart_setup:
         title = "图表共振候选，待人工核验"
         detail = (
-            "日线趋势、60M缩量回调与15M确认条件满足，但板块热度和公告/ST风险未接入；"
+            "日线趋势与60M缩量回调条件满足，但板块热度和公告/ST风险未接入；"
             "完成人工核验前不生成买入建议。"
         )
 
     return {
         "strategy": STRATEGY_NAME,
         "signal_date": current_date.isoformat(),
-        "close": round(float(latest_quarter["close"]), 4),
+        "close": round(float(latest_hourly["close"]), 4),
         "action": action,
         "title": title,
         "detail": detail,
@@ -370,7 +253,6 @@ def evaluate_ashare_mtf(
         "timeframes": {
             "daily_bars": len(daily),
             "hourly_bars": len(hourly),
-            "quarter_hour_bars": len(quarter),
         },
         "data_warning": (
             "板块热度、资金流及公告/ST/停牌风险未接入；请人工核验。"
