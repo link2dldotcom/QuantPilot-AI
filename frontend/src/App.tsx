@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import './App.css'
 
 type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'stocks'
-type DailyStrategy = 'score_threshold' | 'oversold_rebound'
+type DailyStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi'
 type BacktestStrategy = DailyStrategy | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
@@ -386,7 +386,7 @@ function isStrategyPoolStock(value: unknown): value is StrategyPoolStock {
 
 function isStrategyPoolResult(value: unknown): value is StrategyPoolResult {
   if (!isRecord(value) || !isRecord(value.action_counts)) return false
-  return (value.strategy === 'oversold_rebound' || value.strategy === 'score_threshold')
+  return (value.strategy === 'oversold_rebound' || value.strategy === 'score_threshold' || value.strategy === 'boll_kdj_rsi')
     && typeof value.entry_score_threshold === 'number'
     && typeof value.exit_score_threshold === 'number'
     && typeof value.total_count === 'number'
@@ -618,6 +618,7 @@ function formatMoney(value: number | null | undefined): string {
 
 function dataSourceLabel(source: string | null | undefined): string {
   const labels: Record<string, string> = {
+    tushare: 'Tushare',
     eastmoney: '东方财富',
     tencent: '腾讯备用源',
     baostock: 'BaoStock备用源',
@@ -701,7 +702,7 @@ function App() {
   const [overviewStrategy, setOverviewStrategy] = useState<BacktestStrategy>(() => {
     try {
       const stored = window.localStorage.getItem(overviewStrategyStorageKey)
-      if (stored === 'oversold_rebound' || stored === 'score_threshold' || stored === 'ashare_mtf') return stored
+      if (stored === 'oversold_rebound' || stored === 'score_threshold' || stored === 'boll_kdj_rsi' || stored === 'ashare_mtf') return stored
     } catch (error) {
       console.error('Unable to read the saved overview analysis strategy.', error)
     }
@@ -1656,20 +1657,52 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
 }) {
   const [period, setPeriod] = useState<RotationPeriod>('3d')
   const [sortBy, setSortBy] = useState<'net_inflow_yi' | 'pct_change'>('net_inflow_yi')
+  const [sortDirection, setSortDirection] = useState<'desc' | 'asc'>('desc')
+  const [flowFilter, setFlowFilter] = useState('all')
+  const [rotationFilter, setRotationFilter] = useState('all')
   const periodStatus = result?.period_status[period]
+  const flowOptions = useMemo(() => {
+    if (!result) return []
+    const present = new Set(result.industries.map((industry) => industry.flow_signal))
+    return ['持续净流入', '短期净流入', '近期净流出', '多周期净流出', '数据不足'].filter((signal) => present.has(signal))
+  }, [result])
+  const rotationOptions = useMemo(() => {
+    if (!result) return []
+    const present = new Set(result.industries.map((industry) => industry.rotation_signal))
+    return ['多周期偏强', '短期转强', '短期转弱', '多周期偏弱', '数据不足'].filter((signal) => present.has(signal))
+  }, [result])
+  const activeFlowFilter = flowFilter === 'all' || flowOptions.includes(flowFilter) ? flowFilter : 'all'
+  const activeRotationFilter = rotationFilter === 'all' || rotationOptions.includes(rotationFilter) ? rotationFilter : 'all'
   const rows = useMemo(() => {
     if (!result) return []
-    return [...result.industries].sort((left, right) => {
+    const filtered = result.industries.filter((industry) => (
+      (activeFlowFilter === 'all' || industry.flow_signal === activeFlowFilter)
+      && (activeRotationFilter === 'all' || industry.rotation_signal === activeRotationFilter)
+    ))
+    return [...filtered].sort((left, right) => {
       const leftValue = left.periods[period]?.[sortBy]
       const rightValue = right.periods[period]?.[sortBy]
       if (leftValue === null || leftValue === undefined) {
         return rightValue === null || rightValue === undefined ? left.industry.localeCompare(right.industry) : 1
       }
       if (rightValue === null || rightValue === undefined) return -1
-      return rightValue - leftValue || left.industry.localeCompare(right.industry)
+      const diff = sortDirection === 'desc' ? rightValue - leftValue : leftValue - rightValue
+      return diff || left.industry.localeCompare(right.industry)
     })
-  }, [result, period, sortBy])
-  const selectedMetrics = rows.map((industry) => industry.periods[period]).filter((metrics) => metrics !== undefined)
+  }, [result, period, sortBy, sortDirection, activeFlowFilter, activeRotationFilter])
+  function toggleSort(key: 'net_inflow_yi' | 'pct_change') {
+    if (sortBy === key) {
+      setSortDirection(sortDirection === 'desc' ? 'asc' : 'desc')
+      return
+    }
+    setSortBy(key)
+    setSortDirection('desc')
+  }
+  function sortArrow(key: 'net_inflow_yi' | 'pct_change') {
+    if (sortBy !== key) return ''
+    return sortDirection === 'desc' ? ' ↓' : ' ↑'
+  }
+  const selectedMetrics = (result?.industries ?? []).map((industry) => industry.periods[period]).filter((metrics) => metrics !== undefined)
   const positiveFlowCount = selectedMetrics.filter((metrics) => (metrics.net_inflow_yi ?? 0) > 0).length
   const risingIndustryCount = selectedMetrics.filter((metrics) => (metrics.pct_change ?? 0) > 0).length
   const sustainedFlowCount = result?.industries.filter((industry) => industry.flow_signal === '持续净流入').length ?? 0
@@ -1753,14 +1786,24 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                   </button>
                 ))}
               </div>
-              <div className="rotation-sort-tabs" aria-label="排序方式">
-                <button type="button" className={sortBy === 'net_inflow_yi' ? 'selected' : ''} onClick={() => setSortBy('net_inflow_yi')}>按净流入</button>
-                <button type="button" className={sortBy === 'pct_change' ? 'selected' : ''} onClick={() => setSortBy('pct_change')}>按涨幅</button>
+              <div className="rotation-filters">
+                <label>资金状态
+                  <select value={activeFlowFilter} onChange={(event) => setFlowFilter(event.target.value)}>
+                    <option value="all">全部</option>
+                    {flowOptions.map((signal) => <option key={signal} value={signal}>{signal}</option>)}
+                  </select>
+                </label>
+                <label>轮动状态
+                  <select value={activeRotationFilter} onChange={(event) => setRotationFilter(event.target.value)}>
+                    <option value="all">全部</option>
+                    {rotationOptions.map((signal) => <option key={signal} value={signal}>{signal}</option>)}
+                  </select>
+                </label>
               </div>
             </div>
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>排名</th><th>行业</th><th>阶段涨跌</th><th>主力净额</th><th>流入 / 流出</th><th>资金状态(3/20日)</th><th>轮动状态(3/20日)</th><th>领涨股</th></tr></thead>
+                <thead><tr><th>排名</th><th>行业</th><th className="sortable" aria-sort={sortBy === 'pct_change' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('pct_change')}>阶段涨跌{sortArrow('pct_change')}</button></th><th className="sortable" aria-sort={sortBy === 'net_inflow_yi' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('net_inflow_yi')}>主力净额{sortArrow('net_inflow_yi')}</button></th><th>流入 / 流出</th><th>资金状态(3/20日)</th><th>轮动状态(3/20日)</th><th>领涨股</th></tr></thead>
                 <tbody>
                   {rows.map((industry, index) => {
                     const metrics = industry.periods[period]
@@ -1786,7 +1829,7 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                       </tr>
                     )
                   })}
-                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="当前周期没有可用行业数据" detail={periodStatus?.error ?? '请刷新数据后重试。'} /></td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' ? '没有符合筛选条件的行业' : '当前周期没有可用行业数据'} detail={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' ? '试试调整资金状态或轮动状态筛选。' : (periodStatus?.error ?? '请刷新数据后重试。')} /></td></tr>}
                 </tbody>
               </table>
             </div>
@@ -2063,7 +2106,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
       <section className="toolbar-panel strategy-pool-toolbar">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
-          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option></select></label>
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
             <div className="pool-thresholds">
               <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
@@ -2085,7 +2128,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
           <section className="panel strategy-pool-panel">
             <PanelHeading
               title="股票池策略信号"
-              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : '多因子评分'} · 逐只按最新日线生成操作建议`}
+              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : '多因子评分'} · 逐只按最新日线生成操作建议`}
               action={<label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label>}
             />
             <div className="table-scroll">
@@ -2196,7 +2239,7 @@ function OverviewStrategyAnalysis({ symbol, stockName, strategy, result, mtfAdvi
         <div className="panel-heading">
           <div><h3>近期买卖点分析</h3><p>{symbol ? `${symbol} · ${stockName ?? '未命名'}` : '请先选择股票'}</p></div>
           <div className="overview-analysis-actions">
-            <label>分析策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="score_threshold">多因子评分策略</option><option value="ashare_mtf">多周期共振交易</option></select></label>
+            <label>分析策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="score_threshold">多因子评分策略</option><option value="ashare_mtf">多周期共振交易</option></select></label>
             <button className="button button-primary" onClick={onAnalyze} disabled={disabled}><Icon name="chart" />{busy ? '更新行情并分析中…' : '分析买卖点'}</button>
           </div>
         </div>
@@ -2283,19 +2326,19 @@ function BacktestView({ result, mtfAdvice, symbol, strategy, capital, costRate, 
   return (
     <>
       <section className="panel backtest-controls">
-        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>{strategy === 'ashare_mtf' ? '多周期分析参数' : '回测参数'}</h3><p>{strategy === 'ashare_mtf' ? '按需获取最新60M行情，计算1D + 60M共振信号，不生成历史回测收益。' : strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
+        <div className="backtest-control-copy"><span className="toolbar-icon violet-bg"><Icon name="chart" /></span><div><h3>{strategy === 'ashare_mtf' ? '多周期分析参数' : '回测参数'}</h3><p>{strategy === 'ashare_mtf' ? '按需获取最新60M行情，计算1D + 60M共振信号，不生成历史回测收益。' : strategy === 'oversold_rebound' ? '量价共振超跌反弹策略，信号于下一交易日执行。' : strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振策略：震荡低吸与趋势突破买入，信号于下一交易日执行。' : '按评分阈值执行，信号于下一交易日开盘成交。'}</p></div></div>
         <div className="control-fields">
-          <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option><option value="ashare_mtf">多周期共振交易</option></select></label>
+          <label>策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as BacktestStrategy)}><option value="score_threshold">多因子评分</option><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="ashare_mtf">多周期共振交易</option></select></label>
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => onCapitalChange(event.target.value)} /></span></label>
           {strategy === 'score_threshold' ? <>
             <label>单边成本 <span className="input-with-suffix"><input type="number" min="0" max="0.1" step="0.0001" value={costRate} onChange={(event) => onCostRateChange(event.target.value)} /><i>{(Number(costRate) * 100).toFixed(2)}%</i></span></label>
             <label>买入评分阈值<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
             <label>卖出评分阈值<input type="number" min="0" max="100" step="1" value={exitScoreThreshold} onChange={(event) => onExitScoreThresholdChange(event.target.value)} /></label>
             <button className="button button-ghost" onClick={onRecommend} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{recommendationBusy ? '寻优中…' : '推荐条件'}</button>
-          </> : strategy === 'oversold_rebound' ? <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span> : <span className="backtest-cost-note">分钟行情按需获取 · 信号不自动下单</span>}
+          </> : strategy === 'ashare_mtf' ? <span className="backtest-cost-note">分钟行情按需获取 · 信号不自动下单</span> : <span className="backtest-cost-note">佣金0.025% · 卖出印花税0.05% · 滑点0.1%</span>}
           <button className="button button-primary" onClick={onRun} disabled={busy || recommendationBusy || exportBusy || !symbol}><Icon name="chart" />{busy ? (strategy === 'ashare_mtf' ? '分析中…' : '回测计算中…') : strategy === 'ashare_mtf' ? '运行多周期分析' : '运行回测'}</button>
         </div>
-        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : strategy === 'ashare_mtf' ? <><span>周期</span>日线 + 60M <i /> <span>入场</span>大盘/趋势/60M缩量回调 <i /> <span>批量筛选</span>不调用分钟行情</> : <><span>MACD</span>历史回测日线 / 今日建议60M <i /> <span>入场</span>布林下轨 + KDJ + 缩量 + CCI <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损</>}</div>
+        <div className="strategy-note">{strategy === 'score_threshold' ? <><span>买入</span>总分 ≥ {entryScoreThreshold || '—'} <i /> <span>卖出</span>总分 &lt; {exitScoreThreshold || '—'} <i /> <span>成交</span>次日开盘</> : strategy === 'ashare_mtf' ? <><span>周期</span>日线 + 60M <i /> <span>入场</span>大盘/趋势/60M缩量回调 <i /> <span>批量筛选</span>不调用分钟行情</> : strategy === 'boll_kdj_rsi' ? <><span>入场</span>布林下轨+KDJ金叉 / 收口突破+RSI&gt;50+放量 <i /> <span>止盈/风控</span>上轨死叉、跌破中轨止盈、跌破下轨止损 <i /> <span>成交</span>次日开盘</> : <><span>MACD</span>历史回测日线 / 今日建议60M <i /> <span>入场</span>布林下轨 + KDJ + 缩量 + CCI <i /> <span>止盈/风控</span>中轨减仓、上轨止盈、-5%止损</>}</div>
       </section>
 
       {strategy === 'ashare_mtf' ? (

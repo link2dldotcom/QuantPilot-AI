@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     min_history_days: int = 60
     joinquant_username: str | None = None
     joinquant_password: str | None = None
+    tushare_token: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

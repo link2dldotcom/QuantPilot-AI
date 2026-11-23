@@ -133,7 +133,7 @@ def scan(
 def strategy_pool(
     strategy: str = Query(
         "oversold_rebound",
-        pattern="^(score_threshold|oversold_rebound)$",
+        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi)$",
     ),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
     exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),
@@ -217,7 +217,7 @@ def main_board_chinext_top_stocks(db: Session = Depends(get_db)):
 @app.get("/api/backtest", response_model=BacktestOut)
 def backtest(
     symbol: str = Query(..., pattern=r"^\d{6}$"),
-    strategy: str = Query("score_threshold", pattern="^(score_threshold|oversold_rebound)$"),
+    strategy: str = Query("score_threshold", pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi)$"),
     initial_capital: float = Query(100_000, gt=0),
     cost_rate: float = Query(0.001, ge=0, le=0.1),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),

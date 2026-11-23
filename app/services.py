@@ -39,6 +39,7 @@ from app.backtest import (
     recommend_backtest_conditions,
 )
 from app.oversold_backtest import backtest_oversold_rebound
+from app.boll_kdj_rsi_backtest import backtest_boll_kdj_rsi
 
 
 logger = logging.getLogger(__name__)
@@ -487,7 +488,7 @@ def screen_strategy_pool(
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
 ):
-    if strategy not in {"score_threshold", "oversold_rebound"}:
+    if strategy not in {"score_threshold", "oversold_rebound", "boll_kdj_rsi"}:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
         if not 0 <= entry_score_threshold <= 100:
@@ -622,6 +623,13 @@ def backtest_symbol(
             hourly_bars=hourly_bars,
             hourly_advice_as_of=hourly_advice_as_of,
             hourly_advice_warning=hourly_advice_warning,
+        )
+    elif strategy == "boll_kdj_rsi":
+        result = backtest_boll_kdj_rsi(
+            bars,
+            initial_capital=initial_capital,
+            position_quantity=position_quantity,
+            cost_price=stock.cost_price if stock else None,
         )
     elif strategy == "score_threshold":
         result = backtest_bars(

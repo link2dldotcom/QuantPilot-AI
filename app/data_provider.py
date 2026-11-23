@@ -11,6 +11,10 @@ try:
     import jqdatasdk as jq
 except ImportError:
     jq = None
+try:
+    import tushare as ts
+except ImportError:
+    ts = None
 
 
 COLUMN_MAP = {
@@ -43,6 +47,7 @@ _eastmoney_last_request_at: float | None = None
 _baostock_request_lock = threading.Lock()
 _joinquant_request_lock = threading.Lock()
 _joinquant_authenticated = False
+_tushare_request_lock = threading.Lock()
 
 
 class EastmoneyCircuitOpenError(RuntimeError):
@@ -226,6 +231,47 @@ def _call_joinquant(fetch):
         return fetch()
 
 
+def _call_tushare(fetch):
+    if ts is None:
+        raise RuntimeError("Tushare SDK is not installed")
+    if not settings.tushare_token:
+        raise RuntimeError("Tushare token is not configured")
+    with _tushare_request_lock:
+        ts.set_token(settings.tushare_token)
+        return fetch()
+
+
+def _tushare_stock_code(symbol: str) -> str:
+    if len(symbol) != 6 or not symbol.isdigit():
+        raise ValueError(f"Invalid A-share symbol for Tushare: {symbol}")
+    if symbol.startswith("6"):
+        suffix = "SH"
+    elif symbol.startswith(("4", "8", "9")):
+        suffix = "BJ"
+    else:
+        suffix = "SZ"
+    return f"{symbol}.{suffix}"
+
+
+def _tushare_index_code(index_code: str) -> str:
+    if index_code.startswith("000"):
+        return f"{index_code}.SH"
+    if index_code.startswith("399"):
+        return f"{index_code}.SZ"
+    raise ValueError(f"Unsupported Tushare index code: {index_code}")
+
+
+def _tushare_adjust() -> str | None:
+    adjustment = settings.akshare_adjust.lower()
+    if adjustment in {"qfq", "2"}:
+        return "qfq"
+    if adjustment in {"hfq", "1"}:
+        return "hfq"
+    if adjustment in {"", "none", "3"}:
+        return None
+    raise ValueError(f"Unsupported Tushare adjustment setting: {settings.akshare_adjust}")
+
+
 def latest_completed_daily_end_date(now: datetime | None = None) -> str:
     current = now or datetime.now(CHINA_TIMEZONE)
     if current.tzinfo is None:
@@ -238,10 +284,10 @@ def latest_completed_daily_end_date(now: datetime | None = None) -> str:
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
-    """Fetch daily bars from Eastmoney, Tencent, BaoStock, or JoinQuant."""
+    """Fetch daily bars from Tushare, Eastmoney, Tencent, BaoStock, or JoinQuant."""
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
-    providers = (
+    fallback_providers = (
         (
             "eastmoney",
             lambda: _call_eastmoney(
@@ -290,6 +336,23 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
             ),
         ),
     )
+    providers = []
+    if settings.tushare_token and ts is not None:
+        providers.append(
+            (
+                "tushare",
+                lambda: _call_tushare(
+                    lambda: ts.pro_bar(
+                        ts_code=_tushare_stock_code(symbol),
+                        start_date=pd.to_datetime(start).strftime("%Y%m%d"),
+                        end_date=pd.to_datetime(end).strftime("%Y%m%d"),
+                        adj=_tushare_adjust(),
+                        freq="D",
+                    )
+                ),
+            )
+        )
+    providers.extend(fallback_providers)
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:
@@ -516,6 +579,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
     elif provider == "joinquant":
         column_map = {"money": "amount"}
         required_source_columns = ("open", "close", "high", "low", "volume")
+    elif provider == "tushare":
+        column_map = {"vol": "volume", "pct_chg": "pct_change"}
+        required_source_columns = ("trade_date", "open", "close", "high", "low", "vol")
     else:
         raise ValueError(f"Unsupported daily data provider: {provider}")
 
@@ -526,7 +592,11 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         )
 
     df = raw.rename(columns=column_map).copy()
-    if provider == "joinquant":
+    if provider == "tushare":
+        df["trade_date"] = pd.to_datetime(
+            df["trade_date"], format="%Y%m%d", errors="coerce"
+        ).dt.date
+    elif provider == "joinquant":
         df["trade_date"] = pd.to_datetime(df.index, errors="coerce").date
     else:
         df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
@@ -534,6 +604,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
     for col in numeric_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+    if provider == "tushare" and "amount" in df.columns:
+        # Tushare 成交额单位为千元，统一转换为元。
+        df["amount"] = df["amount"] * 1000
 
     if "amount" not in df.columns:
         df["amount"] = None
@@ -563,7 +636,7 @@ def fetch_market_index_bars(
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
     tencent_symbol = _tencent_index_symbol(index_code)
-    providers = (
+    fallback_providers = (
         (
             "eastmoney",
             lambda: _call_eastmoney(
@@ -610,6 +683,21 @@ def fetch_market_index_bars(
             ),
         ),
     )
+    providers = []
+    if settings.tushare_token and ts is not None:
+        providers.append(
+            (
+                "tushare",
+                lambda: _call_tushare(
+                    lambda: ts.pro_api().index_daily(
+                        ts_code=_tushare_index_code(index_code),
+                        start_date=pd.to_datetime(start).strftime("%Y%m%d"),
+                        end_date=pd.to_datetime(end).strftime("%Y%m%d"),
+                    )
+                ),
+            )
+        )
+    providers.extend(fallback_providers)
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:
@@ -673,6 +761,7 @@ def _provider_fallback_warning(
         None,
     )
     providers = {
+        "tushare": "Tushare",
         "eastmoney": "东方财富",
         "tencent": "腾讯",
         "baostock": "BaoStock",
@@ -716,11 +805,17 @@ def _normalize_market_index_bars(raw: pd.DataFrame | None, provider: str) -> pd.
         column_map = {"date": "trade_date"}
     elif provider == "joinquant":
         column_map = {}
+    elif provider == "tushare":
+        column_map = {}
     else:
         raise ValueError(f"Unsupported index data provider: {provider}")
 
     frame = raw.rename(columns=column_map).copy()
-    if provider == "joinquant":
+    if provider == "tushare":
+        frame["trade_date"] = pd.to_datetime(
+            frame["trade_date"], format="%Y%m%d", errors="coerce"
+        ).dt.date
+    elif provider == "joinquant":
         frame["trade_date"] = pd.to_datetime(frame.index, errors="coerce").date
     else:
         frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce").dt.date

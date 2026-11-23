@@ -35,7 +35,7 @@ def main():
     backtest.add_argument("--symbol", required=True)
     backtest.add_argument(
         "--strategy",
-        choices=["score_threshold", "oversold_rebound"],
+        choices=["score_threshold", "oversold_rebound", "boll_kdj_rsi"],
         default="score_threshold",
     )
     backtest.add_argument("--initial-capital", type=float, default=100_000)
