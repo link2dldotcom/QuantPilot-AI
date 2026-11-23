@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     data_end_date: str | None = None
     akshare_adjust: str = "qfq"
     min_history_days: int = 60
+    joinquant_username: str | None = None
+    joinquant_password: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

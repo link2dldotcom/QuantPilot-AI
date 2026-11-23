@@ -194,6 +194,52 @@ def test_fetch_daily_bars_reports_when_all_providers_fail(monkeypatch):
         data_provider.fetch_daily_bars("300043", "20250101", "20250131")
 
 
+def test_fetch_daily_bars_falls_back_to_joinquant(monkeypatch):
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_em",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_zh_a_hist_tx",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider.bs,
+        "login",
+        lambda: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    monkeypatch.setattr(
+        data_provider,
+        "jq",
+        SimpleNamespace(
+            auth=lambda username, password: (True, ""),
+            get_price=lambda *args, **kwargs: pd.DataFrame(
+                {
+                    "open": [10.0],
+                    "high": [12.0],
+                    "low": [9.0],
+                    "close": [11.0],
+                    "volume": [10000],
+                    "money": [110000],
+                },
+                index=pd.to_datetime(["2025-01-02"]),
+            ),
+        ),
+    )
+    monkeypatch.setattr(data_provider.settings, "joinquant_username", "test-user")
+    monkeypatch.setattr(data_provider.settings, "joinquant_password", "test-password")
+
+    result = data_provider.fetch_daily_bars("600001", "20250101", "20250131")
+
+    assert result.iloc[0]["trade_date"] == pd.Timestamp("2025-01-02").date()
+    assert result.iloc[0]["close"] == 11.0
+    assert result.iloc[0]["volume"] == 10000
+    assert result.attrs["data_source"] == "joinquant"
+    assert "聚宽" in result.attrs["data_source_warning"]
+
+
 def test_fetch_daily_bars_falls_back_to_baostock(monkeypatch):
     received = {}
     monkeypatch.setattr(

@@ -1,5 +1,6 @@
 akshare>=1.20.46
 baostock>=0.9.4
+jqdatasdk>=1.9.8
 pandas>=2.2.0
 numpy>=1.26.0
 backtrader>=1.9.78.123

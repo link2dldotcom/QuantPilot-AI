@@ -54,6 +54,13 @@ python -m app.cli fetch
 
 默认从 `.env` 的 `DATA_START_DATE` 拉取到今天。首次运行建议先只添加 1～3 只股票，确认 AkShare 可正常访问，再扩大范围。
 
+日线数据源依次回退为东方财富、腾讯、BaoStock、聚宽。要启用聚宽，先安装依赖并在 `.env` 中配置：
+
+```env
+JOINQUANT_USERNAME=你的聚宽账号
+JOINQUANT_PASSWORD=你的聚宽密码
+```
+
 也可以指定股票：
 
 ```bash

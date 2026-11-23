@@ -7,6 +7,10 @@ import baostock as bs
 import pandas as pd
 import akshare as ak
 from app.config import settings
+try:
+    import jqdatasdk as jq
+except ImportError:
+    jq = None
 
 
 COLUMN_MAP = {
@@ -37,6 +41,8 @@ _eastmoney_cooldown_until = 0.0
 _eastmoney_failure_streak = 0
 _eastmoney_last_request_at: float | None = None
 _baostock_request_lock = threading.Lock()
+_joinquant_request_lock = threading.Lock()
+_joinquant_authenticated = False
 
 
 class EastmoneyCircuitOpenError(RuntimeError):
@@ -169,6 +175,57 @@ def _baostock_date(value: str) -> str:
     return pd.to_datetime(value).strftime("%Y-%m-%d")
 
 
+def _joinquant_adjust() -> str:
+    adjustment = settings.akshare_adjust.lower()
+    if adjustment in {"qfq", "2"}:
+        return "pre"
+    if adjustment in {"hfq", "1"}:
+        return "post"
+    if adjustment in {"", "none", "3"}:
+        return "none"
+    raise ValueError(f"Unsupported JoinQuant adjustment setting: {settings.akshare_adjust}")
+
+
+def _joinquant_security(symbol: str) -> str:
+    if len(symbol) != 6 or not symbol.isdigit():
+        raise ValueError(f"Invalid A-share symbol for JoinQuant: {symbol}")
+    market = "XSHG" if symbol.startswith("6") else "XSHE"
+    return f"{symbol}.{market}"
+
+
+def _joinquant_index_security(index_code: str) -> str:
+    if index_code.startswith("000"):
+        return f"{index_code}.XSHG"
+    if index_code.startswith("399"):
+        return f"{index_code}.XSHE"
+    raise ValueError(f"Unsupported JoinQuant index code: {index_code}")
+
+
+def _call_joinquant(fetch):
+    global _joinquant_authenticated
+    if jq is None:
+        raise RuntimeError("JoinQuant SDK is not installed")
+    if not settings.joinquant_username or not settings.joinquant_password:
+        raise RuntimeError("JoinQuant credentials are not configured")
+
+    with _joinquant_request_lock:
+        if not _joinquant_authenticated:
+            auth_result = jq.auth(
+                settings.joinquant_username,
+                settings.joinquant_password,
+            )
+            if isinstance(auth_result, tuple):
+                authenticated = bool(auth_result[0])
+                auth_message = auth_result[1] if len(auth_result) > 1 else ""
+            else:
+                authenticated = bool(auth_result)
+                auth_message = ""
+            if not authenticated:
+                raise RuntimeError(f"JoinQuant authentication failed: {auth_message or 'unknown error'}")
+            _joinquant_authenticated = True
+        return fetch()
+
+
 def latest_completed_daily_end_date(now: datetime | None = None) -> str:
     current = now or datetime.now(CHINA_TIMEZONE)
     if current.tzinfo is None:
@@ -181,7 +238,7 @@ def latest_completed_daily_end_date(now: datetime | None = None) -> str:
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
-    """Fetch daily bars from Eastmoney, Tencent, or BaoStock."""
+    """Fetch daily bars from Eastmoney, Tencent, BaoStock, or JoinQuant."""
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
     providers = (
@@ -216,6 +273,19 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
                     end_date=_baostock_date(end),
                     frequency="d",
                     adjustflag=_baostock_adjustflag(),
+                )
+            ),
+        ),
+        (
+            "joinquant",
+            lambda: _call_joinquant(
+                lambda: jq.get_price(
+                    _joinquant_security(symbol),
+                    start_date=_baostock_date(start),
+                    end_date=_baostock_date(end),
+                    frequency="daily",
+                    fq=_joinquant_adjust(),
+                    fields=["open", "high", "low", "close", "volume", "money"],
                 )
             ),
         ),
@@ -279,6 +349,19 @@ def fetch_intraday_bars(
                     end_date=baostock_end,
                     frequency=period,
                     adjustflag=_baostock_adjustflag(),
+                )
+            ),
+        ),
+        (
+            "joinquant",
+            lambda: _call_joinquant(
+                lambda: jq.get_price(
+                    _joinquant_security(symbol),
+                    start_date=start,
+                    end_date=end,
+                    frequency=f"{period}m",
+                    fq=_joinquant_adjust(),
+                    fields=["open", "high", "low", "close", "volume", "money"],
                 )
             ),
         ),
@@ -366,6 +449,8 @@ def _normalize_intraday_bars(
             "amount": "amount",
         }
         required = ("date", "time", "open", "high", "low", "close", "volume")
+    elif provider == "joinquant":
+        required = ("open", "high", "low", "close", "volume")
     else:
         raise ValueError(f"Unsupported intraday data provider: {provider}")
 
@@ -392,6 +477,9 @@ def _normalize_intraday_bars(
                 errors="coerce",
             )
         frame["trade_time"] = trade_time
+    elif provider == "joinquant":
+        frame["trade_time"] = pd.to_datetime(frame.index, errors="coerce")
+        frame = frame.rename(columns={"money": "amount"}).copy()
     else:
         frame = frame.rename(columns=column_map)
 
@@ -425,6 +513,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
             "pctChg": "pct_change",
         }
         required_source_columns = ("date", "open", "close", "high", "low", "volume")
+    elif provider == "joinquant":
+        column_map = {"money": "amount"}
+        required_source_columns = ("open", "close", "high", "low", "volume")
     else:
         raise ValueError(f"Unsupported daily data provider: {provider}")
 
@@ -435,7 +526,10 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         )
 
     df = raw.rename(columns=column_map).copy()
-    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+    if provider == "joinquant":
+        df["trade_date"] = pd.to_datetime(df.index, errors="coerce").date
+    else:
+        df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
     numeric_cols = ["open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]
     for col in numeric_cols:
         if col in df.columns:
@@ -499,6 +593,19 @@ def fetch_market_index_bars(
                     end_date=_baostock_date(end),
                     frequency="d",
                     adjustflag="3",
+                )
+            ),
+        ),
+        (
+            "joinquant",
+            lambda: _call_joinquant(
+                lambda: jq.get_price(
+                    _joinquant_index_security(index_code),
+                    start_date=_baostock_date(start),
+                    end_date=_baostock_date(end),
+                    frequency="daily",
+                    fq="none",
+                    fields=["open", "close", "high", "low", "volume", "money"],
                 )
             ),
         ),
@@ -569,6 +676,7 @@ def _provider_fallback_warning(
         "eastmoney": "东方财富",
         "tencent": "腾讯",
         "baostock": "BaoStock",
+        "joinquant": "聚宽",
     }
     failed_names = "、".join(
         providers.get(provider, provider)
@@ -606,10 +714,16 @@ def _normalize_market_index_bars(raw: pd.DataFrame | None, provider: str) -> pd.
         column_map = {"日期": "trade_date", "收盘": "close"}
     elif provider in {"tencent", "baostock"}:
         column_map = {"date": "trade_date"}
+    elif provider == "joinquant":
+        column_map = {}
     else:
         raise ValueError(f"Unsupported index data provider: {provider}")
 
     frame = raw.rename(columns=column_map).copy()
+    if provider == "joinquant":
+        frame["trade_date"] = pd.to_datetime(frame.index, errors="coerce").date
+    else:
+        frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce").dt.date
     missing = {"trade_date", "close"}.difference(frame.columns)
     if missing:
         raise ValueError(

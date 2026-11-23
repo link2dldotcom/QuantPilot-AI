@@ -268,6 +268,10 @@ type BoardRankingResult = {
 const boardRankingStorageKey = 'quantpilot-ai.board-ranking-result'
 const industryRotationStorageKey = 'quantpilot-ai.industry-rotation-result'
 const marketReviewStorageKey = 'quantpilot-ai.market-review-result'
+const strategyPoolStorageKey = 'quantpilot-ai.strategy-pool-result'
+const overviewAnalysisStorageKey = 'quantpilot-ai.overview-analysis-result'
+const overviewMtfAdviceStorageKey = 'quantpilot-ai.overview-mtf-advice'
+const overviewStrategyStorageKey = 'quantpilot-ai.overview-strategy'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -361,6 +365,77 @@ function isMarketReviewResult(value: unknown): value is MarketReviewResult {
       && typeof error.name === 'string'
       && typeof error.message === 'string'
     ))
+}
+
+function isStrategyPoolStock(value: unknown): value is StrategyPoolStock {
+  if (!isRecord(value)) return false
+  return typeof value.symbol === 'string'
+    && (typeof value.name === 'string' || value.name === null)
+    && typeof value.group === 'string'
+    && typeof value.position_quantity === 'number'
+    && typeof value.status === 'string'
+    && (typeof value.trade_date === 'string' || value.trade_date === undefined)
+    && (isNullableNumber(value.close) || value.close === undefined)
+    && (typeof value.action === 'string' || value.action === undefined)
+    && (typeof value.title === 'string' || value.title === undefined)
+    && (typeof value.detail === 'string' || value.detail === undefined)
+    && (isNullableNumber(value.suggested_quantity) || value.suggested_quantity === undefined)
+    && (isNullableNumber(value.score) || value.score === undefined)
+    && (typeof value.message === 'string' || value.message === undefined)
+}
+
+function isStrategyPoolResult(value: unknown): value is StrategyPoolResult {
+  if (!isRecord(value) || !isRecord(value.action_counts)) return false
+  return (value.strategy === 'oversold_rebound' || value.strategy === 'score_threshold')
+    && typeof value.entry_score_threshold === 'number'
+    && typeof value.exit_score_threshold === 'number'
+    && typeof value.total_count === 'number'
+    && typeof value.screened_count === 'number'
+    && typeof value.unavailable_count === 'number'
+    && Array.isArray(value.stocks)
+    && value.stocks.every(isStrategyPoolStock)
+    && Object.values(value.action_counts).every((count) => typeof count === 'number')
+}
+
+function isBacktestResult(value: unknown): value is BacktestResult {
+  if (!isRecord(value)) return false
+  return typeof value.symbol === 'string'
+    && typeof value.strategy === 'string'
+    && typeof value.initial_capital === 'number'
+    && typeof value.ending_equity === 'number'
+    && typeof value.total_return_pct === 'number'
+    && typeof value.annualized_return_pct === 'number'
+    && typeof value.max_drawdown_pct === 'number'
+    && (typeof value.win_rate_pct === 'number' || value.win_rate_pct === null)
+    && (typeof value.profit_loss_ratio === 'number' || value.profit_loss_ratio === null)
+    && typeof value.trade_count === 'number'
+    && typeof value.winning_trades === 'number'
+    && typeof value.losing_trades === 'number'
+    && typeof value.cost_per_side_pct === 'number'
+    && typeof value.start_date === 'string'
+    && typeof value.end_date === 'string'
+    && Array.isArray(value.trades)
+}
+
+function isMtfAdvice(value: unknown): value is MtfAdvice {
+  if (!isRecord(value) || !isRecord(value.timeframes)) return false
+  return typeof value.symbol === 'string'
+    && value.strategy === 'ashare_mtf'
+    && typeof value.signal_date === 'string'
+    && typeof value.close === 'number'
+    && typeof value.action === 'string'
+    && typeof value.title === 'string'
+    && typeof value.detail === 'string'
+    && typeof value.chart_setup === 'boolean'
+    && Array.isArray(value.checks)
+    && typeof value.position_quantity === 'number'
+    && typeof value.suggested_quantity === 'number'
+    && typeof value.execution === 'string'
+    && typeof value.daily_data_date === 'string'
+    && typeof value.intraday_data_source === 'string'
+    && typeof value.timeframes.daily_bars === 'number'
+    && typeof value.timeframes.hourly_bars === 'number'
+    && typeof value.data_warning === 'string'
 }
 
 function isBoardRankStock(value: unknown): value is BoardRankStock {
@@ -541,6 +616,16 @@ function formatMoney(value: number | null | undefined): string {
   return `¥${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`
 }
 
+function dataSourceLabel(source: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    eastmoney: '东方财富',
+    tencent: '腾讯备用源',
+    baostock: 'BaoStock备用源',
+    joinquant: '聚宽备用源',
+  }
+  return source ? labels[source] ?? source : '未知数据源'
+}
+
 function signalLabel(signal: string | undefined): string {
   return signal ? signalLabels[signal] ?? signal : '—'
 }
@@ -579,10 +664,18 @@ function App() {
   const [view, setView] = useState<View>('overview')
   const [stocks, setStocks] = useState<Stock[]>([])
   const [scanResults, setScanResults] = useState<ScanResult[]>([])
-  const [strategyPoolResult, setStrategyPoolResult] = useState<StrategyPoolResult | null>(null)
-  const [poolStrategy, setPoolStrategy] = useState<DailyStrategy>('oversold_rebound')
-  const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState('65')
-  const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState('50')
+  const [strategyPoolResult, setStrategyPoolResult] = useState<StrategyPoolResult | null>(
+    () => loadStoredResult(strategyPoolStorageKey, 'strategy pool result', isStrategyPoolResult),
+  )
+  const [poolStrategy, setPoolStrategy] = useState<DailyStrategy>(
+    () => strategyPoolResult?.strategy ?? 'oversold_rebound',
+  )
+  const [poolEntryScoreThreshold, setPoolEntryScoreThreshold] = useState(
+    () => String(strategyPoolResult?.entry_score_threshold ?? 65),
+  )
+  const [poolExitScoreThreshold, setPoolExitScoreThreshold] = useState(
+    () => String(strategyPoolResult?.exit_score_threshold ?? 50),
+  )
   const [industryRotationResult, setIndustryRotationResult] = useState<IndustryRotationResult | null>(
     () => loadStoredResult(industryRotationStorageKey, 'industry rotation result', isIndustryRotationResult),
   )
@@ -599,9 +692,21 @@ function App() {
   const [syncResults, setSyncResults] = useState<SyncResult[]>([])
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null)
   const [mtfAdvice, setMtfAdvice] = useState<MtfAdvice | null>(null)
-  const [overviewAnalysis, setOverviewAnalysis] = useState<BacktestResult | null>(null)
-  const [overviewMtfAdvice, setOverviewMtfAdvice] = useState<MtfAdvice | null>(null)
-  const [overviewStrategy, setOverviewStrategy] = useState<BacktestStrategy>('oversold_rebound')
+  const [overviewAnalysis, setOverviewAnalysis] = useState<BacktestResult | null>(
+    () => loadStoredResult(overviewAnalysisStorageKey, 'overview analysis result', isBacktestResult),
+  )
+  const [overviewMtfAdvice, setOverviewMtfAdvice] = useState<MtfAdvice | null>(
+    () => loadStoredResult(overviewMtfAdviceStorageKey, 'overview MTF advice', isMtfAdvice),
+  )
+  const [overviewStrategy, setOverviewStrategy] = useState<BacktestStrategy>(() => {
+    try {
+      const stored = window.localStorage.getItem(overviewStrategyStorageKey)
+      if (stored === 'oversold_rebound' || stored === 'score_threshold' || stored === 'ashare_mtf') return stored
+    } catch (error) {
+      console.error('Unable to read the saved overview analysis strategy.', error)
+    }
+    return 'oversold_rebound'
+  })
   const [initialCapital, setInitialCapital] = useState('100000')
   const [costRate, setCostRate] = useState('0.001')
   const [backtestStrategy, setBacktestStrategy] = useState<BacktestStrategy>('score_threshold')
@@ -743,6 +848,9 @@ function App() {
       })
       const result = await request<StrategyPoolResult>(`/api/strategy-pool?${params}`)
       setStrategyPoolResult(result)
+      if (!saveStoredResult(strategyPoolStorageKey, 'strategy pool result', result)) {
+        setError('筛选结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
+      }
       const counts = result.action_counts
       setNotice(
         `股票池筛选完成：共 ${result.total_count} 只，有效分析 ${result.screened_count} 只；`
@@ -968,8 +1076,6 @@ function App() {
     setBusy('overview-analysis')
     setError('')
     setNotice('')
-    setOverviewAnalysis(null)
-    setOverviewMtfAdvice(null)
     try {
       const syncWindow = closedDailyEndDateKey()
       let syncResult = closedDailySyncs.current.get(selectedSymbol)?.window === syncWindow
@@ -1004,7 +1110,10 @@ function App() {
         })
         const result = await request<MtfAdvice>(`/api/strategy/ashare-mtf?${params}`)
         setOverviewMtfAdvice(result)
-        const sourceLabel = syncResult.data_source === 'tencent' ? '腾讯备用源' : '东方财富'
+        if (!saveStoredResult(overviewMtfAdviceStorageKey, 'overview MTF advice', result)) {
+          setError('分析结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
+        }
+        const sourceLabel = dataSourceLabel(syncResult.data_source)
         setNotice(
           `分析完成：日线已更新至${syncResult.latest_date}（${sourceLabel}）；${result.title}。`
           + '板块及公告风险仍需人工核验。',
@@ -1022,15 +1131,17 @@ function App() {
       })
       const result = await request<BacktestResult>(`/api/backtest?${params}`)
       setOverviewAnalysis(result)
+      if (!saveStoredResult(overviewAnalysisStorageKey, 'overview analysis result', result)) {
+        setError('分析结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
+      }
       const signalCount = result.chart_data?.filter((point) => point.buy || point.sell).length ?? 0
       const adviceTitle = result.today_advice?.title
-      const sourceLabel = syncResult.data_source === 'tencent' ? '腾讯备用源' : '东方财富'
+      const sourceLabel = dataSourceLabel(syncResult.data_source)
       const indexWarning = syncResult.market_index_sync?.status === 'error'
         ? '；上证综指数据不可用，已暂停新买入'
         : ''
       setNotice(`分析完成：行情已更新至${syncResult.latest_date}（${sourceLabel}），${selectedSymbol} 找到 ${signalCount} 个实际成交买卖点${adviceTitle ? `；今日策略参考：${adviceTitle}` : ''}${indexWarning}`)
     } catch (cause) {
-      setOverviewMtfAdvice(null)
       setError(cause instanceof Error ? cause.message : '策略分析失败')
     } finally {
       setBusy(null)
@@ -1358,6 +1469,11 @@ function App() {
                 disabled={busy !== null || !selectedSymbol}
                 onStrategyChange={(strategy) => {
                   setOverviewStrategy(strategy)
+                  try {
+                    window.localStorage.setItem(overviewStrategyStorageKey, strategy)
+                  } catch (error) {
+                    console.error('Unable to save the overview analysis strategy.', error)
+                  }
                   setOverviewAnalysis(null)
                   setOverviewMtfAdvice(null)
                 }}
@@ -1396,7 +1512,6 @@ function App() {
               busy={busy === 'strategy-pool'}
               onStrategyChange={(strategy) => {
                 setPoolStrategy(strategy)
-                setStrategyPoolResult(null)
               }}
               onEntryScoreThresholdChange={setPoolEntryScoreThreshold}
               onExitScoreThresholdChange={setPoolExitScoreThreshold}
