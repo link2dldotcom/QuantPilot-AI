@@ -121,6 +121,38 @@ def test_long_term_strategy_pool_maps_signal_to_advice(monkeypatch):
     assert result["stocks"][1]["status"] == "insufficient_data"
 
 
+def test_candlestick_strategy_pool_maps_signal_to_advice(monkeypatch):
+    stocks = [SimpleNamespace(symbol="600003", name="口诀股份", group="holding", quantity=0)]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: SimpleNamespace(empty=False))
+    monkeypatch.setattr(
+        services,
+        "analyze_candlestick",
+        lambda bars, symbol=None: {
+            "as_of_date": "2026-11-20",
+            "indicators": {"close": 8.88},
+            "signal": {
+                "action": "buy_watch",
+                "title": "买入观察",
+                "detail": "看涨吞没与均线共振。",
+                "total_score": 76.5,
+            },
+            "position": {"suggested_quantity": 300},
+        },
+    )
+
+    result = services.screen_strategy_pool(None, strategy="candlestick_pattern")
+
+    assert result["screened_count"] == 1
+    assert result["action_counts"]["buy"] == 1
+    row = result["stocks"][0]
+    assert row["action"] == "buy"
+    assert row["trade_date"] == "2026-11-20"
+    assert row["close"] == 8.88
+    assert row["suggested_quantity"] == 300
+    assert row["score"] == 76.5
+
+
 def test_scan_universe_supports_score_sort(monkeypatch):
     stocks = [
         SimpleNamespace(symbol="600001"),

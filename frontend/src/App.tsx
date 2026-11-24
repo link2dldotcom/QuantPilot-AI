@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'stocks'
-type DailyStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'long_term_trend'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'candlestick' | 'stocks'
+type DailyStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'long_term_trend' | 'candlestick_pattern'
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
@@ -125,6 +125,34 @@ type LongTermAnalysis = {
   total_score: number
   signal: LongTermSignal
   position: LongTermPosition
+}
+
+type CandlestickPattern = {
+  name: string
+  direction: 'bullish' | 'bearish' | 'neutral'
+  kind: 'candle' | 'price'
+  mnemonic: string
+  detail: string
+  strength: number
+  trade_date: string
+  confirmed_at: string
+  active: boolean
+  neckline: number | null
+}
+
+type CandlestickAnalysis = {
+  strategy: string
+  symbol: string | null
+  as_of_date: string
+  bar_count: number
+  indicators: Record<string, number | null>
+  trends: Record<'monthly' | 'weekly' | 'daily', LongTermTrend>
+  patterns: CandlestickPattern[]
+  factor_scores: Record<string, number>
+  total_score: number
+  signal: LongTermSignal
+  position: LongTermPosition
+  chart: LongTermChartPoint[]
 }
 
 type LongTermBacktestTrade = {
@@ -375,6 +403,8 @@ const overviewMtfAdviceStorageKey = 'quantpilot-ai.overview-mtf-advice'
 const overviewStrategyStorageKey = 'quantpilot-ai.overview-strategy'
 const longTermAnalysisStorageKey = 'quantpilot-ai.long-term-analysis'
 const longTermBacktestStorageKey = 'quantpilot-ai.long-term-backtest'
+const candlestickAnalysisStorageKey = 'quantpilot-ai.candlestick-analysis'
+const candlestickBacktestStorageKey = 'quantpilot-ai.candlestick-backtest'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -489,7 +519,7 @@ function isStrategyPoolStock(value: unknown): value is StrategyPoolStock {
 
 function isStrategyPoolResult(value: unknown): value is StrategyPoolResult {
   if (!isRecord(value) || !isRecord(value.action_counts)) return false
-  return (value.strategy === 'oversold_rebound' || value.strategy === 'score_threshold' || value.strategy === 'boll_kdj_rsi' || value.strategy === 'long_term_trend')
+  return (value.strategy === 'oversold_rebound' || value.strategy === 'score_threshold' || value.strategy === 'boll_kdj_rsi' || value.strategy === 'long_term_trend' || value.strategy === 'candlestick_pattern')
     && typeof value.entry_score_threshold === 'number'
     && typeof value.exit_score_threshold === 'number'
     && typeof value.total_count === 'number'
@@ -601,7 +631,24 @@ function isLongTermBacktest(value: unknown): value is LongTermBacktest {
     && Array.isArray(value.trades)
 }
 
-function loadLongTermResult<T>(key: string, symbol: string, isResult: (value: unknown) => value is T): T | null {
+function isCandlestickAnalysis(value: unknown): value is CandlestickAnalysis {
+  if (!isRecord(value)) return false
+  const signal = value.signal
+  const position = value.position
+  const chart = value.chart
+  return typeof value.as_of_date === 'string'
+    && typeof value.total_score === 'number'
+    && isRecord(value.indicators)
+    && isRecord(value.trends)
+    && isRecord(value.factor_scores)
+    && isRecord(signal) && typeof signal.title === 'string'
+    && isRecord(position) && typeof position.suggested_quantity === 'number'
+    && Array.isArray(value.patterns)
+    && Array.isArray(chart)
+    && chart.every((point) => isRecord(point) && typeof point.trade_date === 'string' && typeof point.close === 'number')
+}
+
+function loadLongTermResult<T>(key: string, isResult: (value: unknown) => value is T): T | null {
   const stored = loadStoredResult<{ symbol: string; result: T }>(
     key,
     'long-term result',
@@ -609,8 +656,7 @@ function loadLongTermResult<T>(key: string, symbol: string, isResult: (value: un
       && typeof value.symbol === 'string'
       && isResult(value.result),
   )
-  if (!stored || stored.symbol !== symbol) return null
-  return stored.result
+  return stored?.result ?? null
 }
 
 function saveLongTermResult<T>(key: string, symbol: string, result: T): boolean {
@@ -1492,6 +1538,7 @@ function App() {
     { id: 'board-stocks', label: '高分选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'long-term', label: '中长期策略', icon: 'chart' },
+    { id: 'candlestick', label: 'K线形态口诀', icon: 'scan' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
   ]
 
@@ -1504,6 +1551,7 @@ function App() {
     'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     'long-term': { eyebrow: '中长期研究', title: '中长期趋势策略', description: '结合月/周/日趋势、已确认 Pivot、经典形态与六因子评分，给出观察信号与仓位建议。' },
+    candlestick: { eyebrow: '形态研究', title: 'K线形态口诀策略', description: '按单根、双根、三根K线组合与经典形态口诀识别信号，结合趋势、量能、动能与多周期共振评分。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
 
@@ -1729,6 +1777,10 @@ function App() {
 
           {view === 'long-term' && (
             <LongTermView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
+          )}
+
+          {view === 'candlestick' && (
+            <CandlestickView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
           )}
 
           {view === 'stocks' && (
@@ -2273,7 +2325,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
       <section className="toolbar-panel strategy-pool-toolbar">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
-          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="score_threshold">多因子评分策略</option></select></label>
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="candlestick_pattern">K线形态口诀</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
             <div className="pool-thresholds">
               <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
@@ -2295,7 +2347,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
           <section className="panel strategy-pool-panel">
             <PanelHeading
               title="股票池策略信号"
-              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
+              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : '多因子评分'} · 逐只按最新日线生成操作建议`}
               action={<label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label>}
             />
             <div className="table-scroll">
@@ -2569,6 +2621,15 @@ const longTermFactorMeta: { key: string; label: string; max: number; color: stri
   { key: 'relative_strength', label: 'RSI强弱', max: 15, color: '#c98b5c' },
 ]
 
+const candlestickFactorMeta: { key: string; label: string; max: number; color: string }[] = [
+  { key: 'pattern', label: 'K线形态', max: 20, color: '#d3a04f' },
+  { key: 'trend', label: '趋势均线', max: 20, color: '#51b89b' },
+  { key: 'volume', label: '量能', max: 20, color: '#5aa7e8' },
+  { key: 'support', label: '支撑压力', max: 15, color: '#62b0a8' },
+  { key: 'momentum', label: '动能', max: 15, color: '#8f7ce8' },
+  { key: 'multi_timeframe', label: '多周期', max: 10, color: '#c98b5c' },
+]
+
 const longTermTrendLabels: Record<'monthly' | 'weekly' | 'daily', string> = {
   monthly: '月线',
   weekly: '周线',
@@ -2592,7 +2653,7 @@ function patternSketchPath(name: string): string {
   return 'M4 10 L12 20 L20 14 L28 26 L36 18 L44 10'
 }
 
-function PatternSketch({ name, direction }: { name: string; direction: LongTermPattern['direction'] }) {
+function PatternSketch({ name, direction }: { name: string; direction: string }) {
   return (
     <svg className={`pattern-sketch ${direction}`} viewBox="0 0 52 34" role="img" aria-label={`${name} 形态草图`}>
       <path d={patternSketchPath(name)} />
@@ -2724,19 +2785,10 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
   const [maxPositionPct, setMaxPositionPct] = useState('30')
   const [entryScore, setEntryScore] = useState('70')
   const [exitScore, setExitScore] = useState('45')
-  const [analysis, setAnalysis] = useState<LongTermAnalysis | null>(() => loadLongTermResult(longTermAnalysisStorageKey, symbol, isLongTermAnalysis))
-  const [backtest, setBacktest] = useState<LongTermBacktest | null>(() => loadLongTermResult(longTermBacktestStorageKey, symbol, isLongTermBacktest))
+  const [analysis, setAnalysis] = useState<LongTermAnalysis | null>(() => loadLongTermResult(longTermAnalysisStorageKey, isLongTermAnalysis))
+  const [backtest, setBacktest] = useState<LongTermBacktest | null>(() => loadLongTermResult(longTermBacktestStorageKey, isLongTermBacktest))
   const [busy, setBusy] = useState<'analysis' | 'backtest' | null>(null)
   const [error, setError] = useState('')
-  const lastSymbol = useRef(symbol)
-
-  useEffect(() => {
-    if (lastSymbol.current === symbol) return
-    lastSymbol.current = symbol
-    setAnalysis(loadLongTermResult(longTermAnalysisStorageKey, symbol, isLongTermAnalysis))
-    setBacktest(loadLongTermResult(longTermBacktestStorageKey, symbol, isLongTermBacktest))
-    setError('')
-  }, [symbol])
 
   function validate(): string | null {
     if (!symbol) return '请先在右上角选择标的'
@@ -2828,7 +2880,7 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
       {analysis && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
+            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.symbol ? `结果标的 ${analysis.symbol} · ` : ''}${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
             <BacktestStat label="操作信号" value={analysis.signal.title} detail={analysis.signal.detail} tone={signalTone} />
             <BacktestStat label="周期共振" value={`${analysis.signal.up_timeframes} / 3`} detail="月线、周线、日线向上数量" tone={analysis.signal.up_timeframes >= 2 ? 'positive' : 'neutral'} />
             <BacktestStat label="建议仓位" value={`${formatNumber(analysis.position.suggested_quantity, 0)} 股`} detail={`${formatMoney(analysis.position.position_value)} · 占总资金 ${formatNumber(analysis.position.position_pct, 1)}%`} tone="neutral" />
@@ -2921,7 +2973,7 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
       {backtest && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={`${formatMoney(backtest.initial_capital)} 起步`} tone="neutral" />
+            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={`${backtest.symbol ? `结果标的 ${backtest.symbol} · ` : ''}${formatMoney(backtest.initial_capital)} 起步`} tone="neutral" />
             <BacktestStat label="总收益" value={`${backtest.total_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.total_return_pct)}%`} detail={`${backtest.trade_count} 笔已完成交易`} tone={backtest.total_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="年化收益" value={`${backtest.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.annualized_return_pct)}%`} detail="按自然日折算" tone={backtest.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="最大回撤" value={`${formatNumber(backtest.max_drawdown_pct)}%`} detail="按每日收盘权益" tone="negative" />
@@ -2961,6 +3013,305 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
           <h3>运行一次中长期分析</h3>
           <p>选择标的后，系统会计算月/周/日趋势、ATR/RSI/MACD、已确认 Pivot、经典形态、六因子评分与建议仓位。</p>
           <div className="empty-backtest-tags"><span>多周期趋势</span><span>已确认 Pivot</span><span>六因子评分</span><span>ATR 仓位</span></div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function CandlestickChartPanel({ analysis }: { analysis: CandlestickAnalysis }) {
+  const points = analysis.chart
+  const width = 920
+  const height = 250
+  const left = 44
+  const right = 26
+  const top = 16
+  const bottom = 30
+  if (points.length < 2) return null
+
+  const values = points.map((point) => point.close)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const range = max - min || 1
+  const x = (index: number) => left + index / (points.length - 1) * (width - left - right)
+  const y = (value: number) => top + (max - value) / range * (height - top - bottom)
+  const indexByDate = new Map(points.map((point, index) => [point.trade_date, index]))
+  const linePoints = points.map((point, index) => `${x(index)},${y(point.close)}`).join(' ')
+  const areaPath = `M${x(0)},${height - bottom} L${linePoints.replace(/ /g, ' L')} L${x(points.length - 1)},${height - bottom} Z`
+  const markers = analysis.patterns.filter((pattern) => indexByDate.has(pattern.confirmed_at))
+
+  return (
+    <section className="panel long-term-chart-panel">
+      <PanelHeading title="走势草图与口诀标记" subtitle={`最近 ${points.length} 根日线 · 圆点为形态确认日`} />
+      <div className="long-term-chart">
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="K线走势与形态确认标记">
+          <defs>
+            <linearGradient id="candlestick-area" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#5cc8ab" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="#5cc8ab" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path d={areaPath} fill="url(#candlestick-area)" />
+          <polyline className="lt-chart-line" points={linePoints} />
+          {markers.map((pattern, index) => {
+            const pointIndex = indexByDate.get(pattern.confirmed_at) ?? 0
+            return (
+              <g key={`${pattern.name}-${pattern.confirmed_at}-${index}`}>
+                <circle
+                  className={`candlestick-marker ${pattern.direction}`}
+                  cx={x(pointIndex)}
+                  cy={y(points[pointIndex].close)}
+                  r="4"
+                />
+                <text
+                  className={`candlestick-marker-label ${pattern.direction}`}
+                  x={x(pointIndex)}
+                  y={y(points[pointIndex].close) - 9}
+                  textAnchor="middle"
+                >
+                  {pattern.name}
+                </text>
+              </g>
+            )
+          })}
+          <circle className="lt-chart-last" cx={x(points.length - 1)} cy={y(points[points.length - 1].close)} r="3" />
+          <text className="lt-axis-label" x={left} y={height - 8} textAnchor="start">{points[0].trade_date}</text>
+          <text className="lt-axis-label" x={x(Math.floor((points.length - 1) / 2))} y={height - 8} textAnchor="middle">{points[Math.floor((points.length - 1) / 2)].trade_date}</text>
+          <text className="lt-axis-label" x={x(points.length - 1)} y={height - 8} textAnchor="end">{points[points.length - 1].trade_date}</text>
+        </svg>
+        <div className="chart-legend">
+          <span><i className="legend-close" />收盘价</span>
+          <span><i className="legend-bullish" />看涨口诀</span>
+          <span><i className="legend-bearish" />看跌口诀</span>
+          <span><i className="legend-pivot" />中性形态</span>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function CandlestickView({ symbol, stockName }: { symbol: string; stockName: string | null }) {
+  const [capital, setCapital] = useState('100000')
+  const [riskPct, setRiskPct] = useState('1')
+  const [atrMultiple, setAtrMultiple] = useState('2')
+  const [maxPositionPct, setMaxPositionPct] = useState('30')
+  const [entryScore, setEntryScore] = useState('70')
+  const [exitScore, setExitScore] = useState('45')
+  const [analysis, setAnalysis] = useState<CandlestickAnalysis | null>(() => loadLongTermResult(candlestickAnalysisStorageKey, isCandlestickAnalysis))
+  const [backtest, setBacktest] = useState<LongTermBacktest | null>(() => loadLongTermResult(candlestickBacktestStorageKey, isLongTermBacktest))
+  const [busy, setBusy] = useState<'analysis' | 'backtest' | null>(null)
+  const [error, setError] = useState('')
+
+  function validate(): string | null {
+    if (!symbol) return '请先在右上角选择标的'
+    if (!(Number(capital) > 0)) return '初始资金必须为正数'
+    if (!(Number(riskPct) > 0 && Number(riskPct) <= 10)) return '单笔风险需在 0-10% 之间'
+    if (!(Number(atrMultiple) > 0 && Number(atrMultiple) <= 10)) return 'ATR 倍数需在 0-10 之间'
+    if (!(Number(maxPositionPct) > 0 && Number(maxPositionPct) <= 100)) return '仓位上限需在 0-100% 之间'
+    if (!(Number(entryScore) >= 0 && Number(entryScore) <= 100)) return '买入评分需在 0-100 之间'
+    if (!(Number(exitScore) >= 0 && Number(exitScore) <= 100)) return '卖出评分需在 0-100 之间'
+    return null
+  }
+
+  function buildQuery(extra?: Record<string, string>): string {
+    return new URLSearchParams({
+      symbol,
+      initial_capital: capital,
+      risk_pct: String(Number(riskPct) / 100),
+      atr_multiple: atrMultiple,
+      max_position_pct: String(Number(maxPositionPct) / 100),
+      ...extra,
+    }).toString()
+  }
+
+  async function runAnalysis() {
+    const message = validate()
+    if (message) {
+      setError(message)
+      return
+    }
+    setBusy('analysis')
+    setError('')
+    try {
+      const result = await request<CandlestickAnalysis>(`/api/candlestick/analyze?${buildQuery()}`)
+      setAnalysis(result)
+      saveLongTermResult(candlestickAnalysisStorageKey, symbol, result)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'K线形态分析失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function runBacktest() {
+    const message = validate()
+    if (message) {
+      setError(message)
+      return
+    }
+    setBusy('backtest')
+    setError('')
+    try {
+      const result = await request<LongTermBacktest>(`/api/candlestick/backtest?${buildQuery({ entry_score: entryScore, exit_score: exitScore, cost_rate: '0.001' })}`)
+      setBacktest(result)
+      saveLongTermResult(candlestickBacktestStorageKey, symbol, result)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'K线形态回测失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const signalTone = analysis?.signal.action === 'buy_watch' ? 'positive' : analysis?.signal.action === 'exit' ? 'negative' : 'neutral'
+  const bullishCount = analysis?.patterns.filter((pattern) => pattern.direction === 'bullish').length ?? 0
+  const bearishCount = analysis?.patterns.filter((pattern) => pattern.direction === 'bearish').length ?? 0
+
+  return (
+    <>
+      <section className="panel backtest-controls">
+        <div className="backtest-control-copy">
+          <span className="toolbar-icon violet-bg"><Icon name="scan" /></span>
+          <div>
+            <h3>K线形态口诀参数</h3>
+            <p>{symbol ? `${symbol} ${stockName ?? ''} · 单/双/三根K线组合 + 经典形态口诀 + 六因子评分` : '请先在右上角选择标的'}</p>
+          </div>
+        </div>
+        <div className="control-fields">
+          <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => setCapital(event.target.value)} /></span></label>
+          <label>单笔风险 %<input type="number" min="0.1" max="10" step="0.1" value={riskPct} onChange={(event) => setRiskPct(event.target.value)} /></label>
+          <label>ATR 倍数<input type="number" min="0.5" max="10" step="0.1" value={atrMultiple} onChange={(event) => setAtrMultiple(event.target.value)} /></label>
+          <label>仓位上限 %<input type="number" min="1" max="100" step="1" value={maxPositionPct} onChange={(event) => setMaxPositionPct(event.target.value)} /></label>
+          <label>买入评分<input type="number" min="0" max="100" step="1" value={entryScore} onChange={(event) => setEntryScore(event.target.value)} /></label>
+          <label>卖出评分<input type="number" min="0" max="100" step="1" value={exitScore} onChange={(event) => setExitScore(event.target.value)} /></label>
+          <button className="button button-ghost" onClick={() => void runAnalysis()} disabled={busy !== null || !symbol}><Icon name="scan" />{busy === 'analysis' ? '分析中…' : '运行分析'}</button>
+          <button className="button button-primary" onClick={() => void runBacktest()} disabled={busy !== null || !symbol}><Icon name="chart" />{busy === 'backtest' ? '回测中…' : '运行回测'}</button>
+        </div>
+        <div className="strategy-note"><span>形态</span>单/双/三根K线 + 经典形态 <i /><span>评分</span>形态20·趋势20·量能20·支撑15·动能15·多周期10 <i /><span>成交</span>收盘信号 · 次日开盘</div>
+      </section>
+
+      {error && <div className="notice notice-error" role="alert"><strong>操作未完成</strong><span>{error}</span><button onClick={() => setError('')} aria-label="关闭错误">×</button></div>}
+
+      {analysis && (
+        <>
+          <section className="backtest-summary">
+            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.symbol ? `结果标的 ${analysis.symbol} · ` : ''}${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
+            <BacktestStat label="操作信号" value={analysis.signal.title} detail={analysis.signal.detail} tone={signalTone} />
+            <BacktestStat label="形态统计" value={`${bullishCount} 涨 / ${bearishCount} 跌`} detail={`共识别 ${analysis.patterns.length} 个形态`} tone={bullishCount > bearishCount ? 'positive' : bearishCount > bullishCount ? 'negative' : 'neutral'} />
+            <BacktestStat label="建议仓位" value={`${formatNumber(analysis.position.suggested_quantity, 0)} 股`} detail={`${formatMoney(analysis.position.position_value)} · 占总资金 ${formatNumber(analysis.position.position_pct, 1)}%`} tone="neutral" />
+            <BacktestStat label="止损价" value={formatNumber(analysis.position.stop_price, 2)} detail={`ATR ${formatNumber(analysis.position.atr14, 2)} · 风险预算 ${formatMoney(analysis.position.risk_budget)}`} tone="negative" />
+            <BacktestStat label="RSI / 量比" value={`${formatNumber(analysis.indicators.rsi14, 1)} / ${formatNumber(analysis.indicators.volume_ratio, 2)}`} detail={`MACD 柱 ${formatNumber(analysis.indicators.macd_hist, 3)}`} tone="neutral" />
+          </section>
+
+          <CandlestickChartPanel analysis={analysis} />
+
+          <section className="content-grid">
+            <div className="panel">
+              <PanelHeading title="多周期趋势与六因子" subtitle="形态 20 / 趋势 20 / 量能 20 / 支撑 15 / 动能 15 / 多周期 10" />
+              <div className="long-term-trends">
+                {(['monthly', 'weekly', 'daily'] as const).map((key) => {
+                  const trend = analysis.trends[key]
+                  return (
+                    <div className={`long-term-trend ${trend.trend}`} key={key}>
+                      <span>{longTermTrendLabels[key]}</span>
+                      <strong>{trend.trend === 'up' ? '上升' : trend.trend === 'down' ? '下降' : '震荡'}</strong>
+                      <small>MA {formatNumber(trend.ma_fast, 2)} / {formatNumber(trend.ma_slow, 2)}</small>
+                      <small>斜率 {trend.slope_pct === null ? '—' : `${formatNumber(trend.slope_pct, 2)}%`} · {trend.as_of ?? '数据不足'}</small>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="factor-bars">
+                {candlestickFactorMeta.map((factor) => {
+                  const score = analysis.factor_scores[factor.key] ?? 0
+                  return (
+                    <div className="factor-row long-term-factor-row" key={factor.key}>
+                      <span>{factor.label}</span>
+                      <div className="factor-track"><i className="factor-fill" style={{ width: `${Math.max(0, Math.min(score / factor.max * 100, 100))}%`, background: factor.color }} /></div>
+                      <strong>{formatNumber(score, 1)}/{factor.max}</strong>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="metric-grid">
+                <Metric label="收盘价" value={formatNumber(analysis.indicators.close, 2)} />
+                <Metric label="MA20 / MA60" value={`${formatNumber(analysis.indicators.ma20, 2)} / ${formatNumber(analysis.indicators.ma60, 2)}`} />
+                <Metric label="60日区间位置" value={analysis.indicators.range_pos_60 === null ? '—' : `${formatNumber((analysis.indicators.range_pos_60 ?? 0) * 100, 1)}%`} />
+                <Metric label="MACD DIF / DEA" value={`${formatNumber(analysis.indicators.macd_dif, 3)} / ${formatNumber(analysis.indicators.macd_dea, 3)}`} />
+              </div>
+            </div>
+
+            <div className="panel">
+              <PanelHeading title="形态与口诀" subtitle="形态确认后再纳入判断，口诀说明应对方式" />
+              {analysis.patterns.length > 0 ? (
+                <div className="long-term-patterns">
+                  {analysis.patterns.map((pattern, index) => (
+                    <div className={`long-term-pattern ${pattern.direction}`} key={`${pattern.name}-${index}`}>
+                      <div>
+                        <span className="long-term-pattern-title">
+                          <PatternSketch name={pattern.name} direction={pattern.direction} />
+                          <strong>{pattern.name}</strong>
+                        </span>
+                        <span className={`long-term-tag ${pattern.active ? 'active' : ''}`}>
+                          {pattern.direction === 'bullish' ? '看涨' : pattern.direction === 'bearish' ? '看跌' : '中性'} · 强度 {pattern.strength}
+                        </span>
+                      </div>
+                      {pattern.mnemonic && <p className="candlestick-mnemonic">「{pattern.mnemonic}」</p>}
+                      <p>{pattern.detail}</p>
+                      <small>{pattern.kind === 'price' ? '价格形态' : 'K线组合'} · {pattern.confirmed_at}{pattern.neckline === null ? '' : ` · 颈线 ${formatNumber(pattern.neckline, 2)}`}</small>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="暂未识别到形态口诀" detail="当前K线组合与经典形态未触发，继续观察量价变化。" />
+              )}
+            </div>
+          </section>
+        </>
+      )}
+
+      {backtest && (
+        <>
+          <section className="backtest-summary">
+            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={`${backtest.symbol ? `结果标的 ${backtest.symbol} · ` : ''}${formatMoney(backtest.initial_capital)} 起步`} tone="neutral" />
+            <BacktestStat label="总收益" value={`${backtest.total_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.total_return_pct)}%`} detail={`${backtest.trade_count} 笔已完成交易`} tone={backtest.total_return_pct >= 0 ? 'positive' : 'negative'} />
+            <BacktestStat label="年化收益" value={`${backtest.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.annualized_return_pct)}%`} detail="按自然日折算" tone={backtest.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
+            <BacktestStat label="最大回撤" value={`${formatNumber(backtest.max_drawdown_pct)}%`} detail="按每日收盘权益" tone="negative" />
+            <BacktestStat label="胜率" value={backtest.win_rate_pct === null ? '—' : `${formatNumber(backtest.win_rate_pct)}%`} detail={`${backtest.trade_count} 笔交易`} tone="neutral" />
+            <BacktestStat label="盈亏比" value={backtest.profit_factor === null ? '—' : `${formatNumber(backtest.profit_factor)} : 1`} detail={`入场 ≥ ${backtest.entry_score} / 离场 < ${backtest.exit_score}`} tone="neutral" />
+          </section>
+
+          <section className="panel trade-panel">
+            <PanelHeading title="K线形态口诀逐笔交易" subtitle={backtest.execution} />
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>开仓日</th><th>平仓日</th><th>买入价</th><th>卖出价</th><th>数量</th><th>收益</th><th>回报率</th><th>离场原因</th></tr></thead>
+                <tbody>
+                  {backtest.trades.map((trade, index) => (
+                    <tr key={`${trade.entry_date}-${trade.exit_date}-${index}`}>
+                      <td className="date-cell">{trade.entry_date}</td>
+                      <td className="date-cell">{trade.exit_date}</td>
+                      <td>{formatNumber(trade.entry_price, 2)}</td>
+                      <td>{formatNumber(trade.exit_price, 2)}</td>
+                      <td>{formatNumber(trade.quantity, 0)}</td>
+                      <td className={trade.pnl >= 0 ? 'text-positive' : 'text-negative'}>{formatMoney(trade.pnl)}</td>
+                      <td className={trade.return_pct >= 0 ? 'text-positive' : 'text-negative'}>{trade.return_pct >= 0 ? '+' : ''}{formatNumber(trade.return_pct)}%</td>
+                      <td><span className="reason-pill">{trade.exit_reason}</span></td>
+                    </tr>
+                  ))}
+                  {backtest.trades.length === 0 && <tr><td colSpan={8}><EmptyState title="回测期内没有完成交易" detail="口诀评分与趋势条件未同时触发，或数据区间不足。" /></td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
+
+      {!analysis && !backtest && (
+        <div className="empty-backtest">
+          <div className="empty-chart"><Icon name="scan" /></div>
+          <h3>运行一次K线形态口诀分析</h3>
+          <p>系统会识别锤子线、吞没、早晨之星、红三兵、缺口等K线组合，并复用W底、头肩、三角形、旗形、箱体等经典形态，给出六因子评分与仓位建议。</p>
+          <div className="empty-backtest-tags"><span>单/双/三根K线</span><span>经典形态口诀</span><span>六因子评分</span><span>ATR 仓位</span></div>
         </div>
       )}
     </>

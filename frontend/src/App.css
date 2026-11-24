@@ -436,6 +436,8 @@
 .long-term-pattern small { color: #657387; font-size: 8.0px; }
 .long-term-pattern.bullish { border-color: rgba(81, 184, 155, .26); }
 .long-term-pattern.bearish { border-color: rgba(224, 113, 113, .26); }
+.long-term-pattern.neutral { border-color: rgba(138, 151, 168, .22); }
+.candlestick-mnemonic { margin: 4px 0 2px; color: #c8b47a; font-size: 9.2px; }
 .long-term-tag { padding: 3px 6px; border: 1px solid #2a3545; border-radius: 5px; color: #8794a8; font-size: 8.0px; white-space: nowrap; }
 .long-term-tag.active { border-color: rgba(169, 154, 239, .4); background: rgba(123, 105, 187, .14); color: #c3b9fa; }
 .long-term-pivot-tag { display: inline-flex; padding: 3px 6px; border: 1px solid; border-radius: 5px; font-size: 8.0px; line-height: 1; white-space: nowrap; }
@@ -475,6 +477,14 @@
 .pattern-sketch path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .pattern-sketch.bullish path { stroke: #5cc8ab; }
 .pattern-sketch.bearish path { stroke: #e07171; }
+.pattern-sketch.neutral path { stroke: #8a97a8; }
+.candlestick-marker { fill: #8a97a8; stroke: #0a111a; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.candlestick-marker.bullish { fill: #5cc8ab; }
+.candlestick-marker.bearish { fill: #e07171; }
+.candlestick-marker.neutral { fill: #9aa8bb; }
+.candlestick-marker-label { fill: #8fa0b5; font-size: 8px; }
+.candlestick-marker-label.bullish { fill: #78d3b8; }
+.candlestick-marker-label.bearish { fill: #e49399; }
 
 @media (max-width: 900px) {
   .long-term-trends { grid-template-columns: 1fr; }
