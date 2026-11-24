@@ -40,6 +40,7 @@ from app.backtest import (
 )
 from app.oversold_backtest import backtest_oversold_rebound
 from app.boll_kdj_rsi_backtest import backtest_boll_kdj_rsi
+from app.long_term_strategy import analyze_long_term
 
 
 logger = logging.getLogger(__name__)
@@ -482,13 +483,41 @@ def scan_universe(db, symbol: str | None = None, score_sort: str = "desc"):
     )
 
 
+def _long_term_pool_advice(db, stock) -> dict:
+    """Map the long-term analysis signal onto the strategy-pool advice shape."""
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    analysis = analyze_long_term(bars, symbol=stock.symbol)
+    signal = analysis["signal"]
+    action = {"buy_watch": "buy", "exit": "sell"}.get(signal["action"])
+    if action is None:
+        action = "hold" if stock.quantity > 0 else "wait"
+    return {
+        "trade_date": analysis["as_of_date"],
+        "close": analysis["indicators"]["close"],
+        "action": action,
+        "title": signal["title"],
+        "detail": signal["detail"],
+        "suggested_quantity": (
+            analysis["position"]["suggested_quantity"] if action == "buy" else 0
+        ),
+        "score": signal["total_score"],
+    }
+
+
 def screen_strategy_pool(
     db,
     strategy: str = "oversold_rebound",
     entry_score_threshold: int = ENTRY_SCORE,
     exit_score_threshold: int = EXIT_SCORE,
 ):
-    if strategy not in {"score_threshold", "oversold_rebound", "boll_kdj_rsi"}:
+    if strategy not in {
+        "score_threshold",
+        "oversold_rebound",
+        "boll_kdj_rsi",
+        "long_term_trend",
+    }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
         if not 0 <= entry_score_threshold <= 100:
@@ -511,28 +540,31 @@ def screen_strategy_pool(
             "status": "ok",
         }
         try:
-            result = backtest_symbol(
-                db,
-                stock.symbol,
-                entry_score_threshold=entry_score_threshold,
-                exit_score_threshold=exit_score_threshold,
-                strategy=strategy,
-            )
-            advice = result.get("today_advice")
-            chart_data = result.get("chart_data") or []
-            if advice is None or not chart_data:
-                raise ValueError("策略未能生成最新交易日操作参考")
-            row.update(
-                {
-                    "trade_date": advice["signal_date"],
-                    "close": chart_data[-1]["close"],
-                    "action": advice["action"],
-                    "title": advice["title"],
-                    "detail": advice["detail"],
-                    "suggested_quantity": advice["suggested_quantity"],
-                    "score": advice.get("score"),
-                }
-            )
+            if strategy == "long_term_trend":
+                row.update(_long_term_pool_advice(db, stock))
+            else:
+                result = backtest_symbol(
+                    db,
+                    stock.symbol,
+                    entry_score_threshold=entry_score_threshold,
+                    exit_score_threshold=exit_score_threshold,
+                    strategy=strategy,
+                )
+                advice = result.get("today_advice")
+                chart_data = result.get("chart_data") or []
+                if advice is None or not chart_data:
+                    raise ValueError("策略未能生成最新交易日操作参考")
+                row.update(
+                    {
+                        "trade_date": advice["signal_date"],
+                        "close": chart_data[-1]["close"],
+                        "action": advice["action"],
+                        "title": advice["title"],
+                        "detail": advice["detail"],
+                        "suggested_quantity": advice["suggested_quantity"],
+                        "score": advice.get("score"),
+                    }
+                )
         except ValueError as exc:
             message = str(exc)
             row.update(
@@ -541,6 +573,7 @@ def screen_strategy_pool(
                         "insufficient_data"
                         if "history" in message.lower()
                         or "stored daily bars" in message.lower()
+                        or "根日线" in message
                         else "error"
                     ),
                     "message": message,

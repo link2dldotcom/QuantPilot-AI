@@ -74,6 +74,53 @@ def test_score_strategy_pool_validates_score_thresholds():
         )
 
 
+def test_long_term_strategy_pool_maps_signal_to_advice(monkeypatch):
+    stocks = [
+        SimpleNamespace(
+            symbol="600001",
+            name="示例股份",
+            group="holding",
+            quantity=300,
+        ),
+        SimpleNamespace(
+            symbol="600002",
+            name="数据不足",
+            group="watchlist",
+            quantity=0,
+        ),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: SimpleNamespace(empty=False))
+
+    def fake_analyze(bars, symbol=None, **kwargs):
+        if symbol == "600002":
+            raise ValueError("中长期策略至少需要 260 根日线，当前只有 100 根")
+        return {
+            "as_of_date": "2026-11-20",
+            "indicators": {"close": 12.34},
+            "signal": {
+                "action": "buy_watch",
+                "title": "买入观察",
+                "detail": "评分 78，2 个周期趋势向上。",
+                "total_score": 78.0,
+            },
+            "position": {"suggested_quantity": 500},
+        }
+
+    monkeypatch.setattr(services, "analyze_long_term", fake_analyze)
+
+    result = services.screen_strategy_pool(None, strategy="long_term_trend")
+
+    assert result["screened_count"] == 1
+    assert result["unavailable_count"] == 1
+    assert result["action_counts"]["buy"] == 1
+    assert result["stocks"][0]["action"] == "buy"
+    assert result["stocks"][0]["title"] == "买入观察"
+    assert result["stocks"][0]["suggested_quantity"] == 500
+    assert result["stocks"][0]["score"] == 78.0
+    assert result["stocks"][1]["status"] == "insufficient_data"
+
+
 def test_scan_universe_supports_score_sort(monkeypatch):
     stocks = [
         SimpleNamespace(symbol="600001"),

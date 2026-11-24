@@ -18,6 +18,7 @@ from app.schemas import (
     IndustryRotationReviewOut,
 )
 from app.backtest import ENTRY_SCORE, EXIT_SCORE
+from app.long_term_router import router as long_term_router
 from app.exports import (
     create_backtest_filename,
     create_backtest_workbook,
@@ -40,6 +41,7 @@ from app.services import (
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", description="Personal A-share quantitative research API")
+app.include_router(long_term_router)
 
 
 @app.on_event("startup")
@@ -133,7 +135,7 @@ def scan(
 def strategy_pool(
     strategy: str = Query(
         "oversold_rebound",
-        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi)$",
+        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi|long_term_trend)$",
     ),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
     exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),
