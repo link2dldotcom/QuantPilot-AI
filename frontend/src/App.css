@@ -338,6 +338,9 @@
 .rotation-filters label { display: inline-flex; align-items: center; gap: 6px; color: #8794a8; font-size: 9.2px; }
 .rotation-filters select { height: 30px; padding: 0 8px; border: 1px solid #2a3545; border-radius: 6px; outline: 0; background: #111a26; color: #c3b9fa; font: inherit; font-size: 9.2px; cursor: pointer; }
 .rotation-filters select:hover { border-color: rgba(169, 154, 239, .48); }
+.stock-group-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.stock-group-tabs button { padding: 6px 10px; border: 1px solid #2a3545; border-radius: 6px; background: #111a26; color: #8794a8; font: inherit; font-size: 9.2px; cursor: pointer; }
+.stock-group-tabs button.selected { border-color: rgba(169, 154, 239, .48); background: rgba(123, 105, 187, .15); color: #c3b9fa; }
 .rotation-period-tab, .rotation-sort-tabs button { padding: 7px 11px; border: 1px solid #2a3545; border-radius: 6px; background: #111a26; color: #8794a8; font: inherit; font-size: 9.2px; cursor: pointer; }
 .rotation-period-tab.selected, .rotation-sort-tabs button.selected { border-color: rgba(169, 154, 239, .48); background: rgba(123, 105, 187, .15); color: #c3b9fa; }
 .rotation-state { display: inline-flex; padding: 4px 7px; border: 1px solid #2a3545; border-radius: 5px; color: #9aa8bb; font-size: 8.5px; white-space: nowrap; }

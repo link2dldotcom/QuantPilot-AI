@@ -720,6 +720,7 @@ function App() {
   const [newCostPrice, setNewCostPrice] = useState('')
   const [editingSymbol, setEditingSymbol] = useState<string | null>(null)
   const [stockScoreSort, setStockScoreSort] = useState<'asc' | 'desc' | null>(null)
+  const [stockGroupFilter, setStockGroupFilter] = useState<'all' | 'holding' | 'watchlist'>('all')
 
   const selectedStock = stocks.find((stock) => stock.symbol === selectedSymbol)
   const selectedScan = scanResults.find((result) => result.symbol === selectedSymbol)
@@ -729,10 +730,14 @@ function App() {
     () => [...successfulScans].sort((a, b) => (b.total_score ?? -1) - (a.total_score ?? -1))[0],
     [successfulScans],
   )
+  const filteredStocks = useMemo(
+    () => stockGroupFilter === 'all' ? stocks : stocks.filter((stock) => (stock.group ?? 'watchlist') === stockGroupFilter),
+    [stocks, stockGroupFilter],
+  )
   const sortedStocks = useMemo(() => {
-    if (!stockScoreSort) return stocks
+    if (!stockScoreSort) return filteredStocks
 
-    return [...stocks].sort((a, b) => {
+    return [...filteredStocks].sort((a, b) => {
       const aResult = scanResults.find((result) => result.symbol === a.symbol)
       const bResult = scanResults.find((result) => result.symbol === b.symbol)
       const aScore = aResult?.status === 'ok' && typeof aResult.total_score === 'number' ? aResult.total_score : null
@@ -743,7 +748,7 @@ function App() {
       if (bScore === null) return -1
       return stockScoreSort === 'desc' ? bScore - aScore : aScore - bScore
     })
-  }, [stocks, scanResults, stockScoreSort])
+  }, [filteredStocks, scanResults, stockScoreSort])
 
   async function loadScanResults(symbol?: string) {
     const path = symbol
@@ -1578,7 +1583,17 @@ function App() {
           {view === 'stocks' && (
             <section className="content-grid stock-layout">
               <div className="panel stock-panel">
-                <PanelHeading title="自选标的" subtitle={`${stocks.length} 只股票 · 可用于扫描与回测`} />
+                <PanelHeading
+                  title="自选标的"
+                  subtitle={stockGroupFilter === 'all' ? `${stocks.length} 只股票 · 可用于扫描与回测` : `筛选出 ${sortedStocks.length} / ${stocks.length} 只 · 可用于扫描与回测`}
+                  action={(
+                    <div className="stock-group-tabs" role="tablist" aria-label="按分组筛选">
+                      <button type="button" className={stockGroupFilter === 'all' ? 'selected' : ''} onClick={() => setStockGroupFilter('all')}>全部</button>
+                      <button type="button" className={stockGroupFilter === 'holding' ? 'selected' : ''} onClick={() => setStockGroupFilter('holding')}>持仓股</button>
+                      <button type="button" className={stockGroupFilter === 'watchlist' ? 'selected' : ''} onClick={() => setStockGroupFilter('watchlist')}>自选股</button>
+                    </div>
+                  )}
+                />
                 <div className="table-scroll">
                   <table className="data-table stock-table">
                     <thead><tr>
@@ -1615,6 +1630,7 @@ function App() {
                         )
                       })}
                       {stocks.length === 0 && <tr><td colSpan={6}><EmptyState title="还没有股票" detail="添加标的后即可同步行情、扫描和回测。" /></td></tr>}
+                      {stocks.length > 0 && sortedStocks.length === 0 && <tr><td colSpan={6}><EmptyState title="没有符合分组筛选的股票" detail="切换到全部或其它分组查看。" /></td></tr>}
                     </tbody>
                   </table>
                 </div>
