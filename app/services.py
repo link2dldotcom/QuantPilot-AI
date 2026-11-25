@@ -9,7 +9,9 @@ from app.data_provider import (
     fetch_intraday_bars,
     fetch_industry_fund_flow,
     fetch_market_index_bars,
-    fetch_main_board_chinext_stocks,
+    PROVIDER_LABELS,
+    fetch_board_stocks,
+    fetch_industry_boards,
     fetch_stock_name,
     fetch_supplemental_factors,
     fetch_us_index_bars,
@@ -414,8 +416,24 @@ def industry_rotation_review():
     }
 
 
-def main_board_chinext_top_stocks(db, limit: int = 10):
-    candidates = fetch_main_board_chinext_stocks()
+def industry_board_options():
+    snapshot = fetch_industry_boards()
+    boards = snapshot["boards"]
+    return {
+        "count": len(boards),
+        "data_source": snapshot["data_source_label"],
+        "warning": snapshot["warning"],
+        "boards": boards,
+    }
+
+
+def board_top_stocks(db, board: str, limit: int = 10):
+    board_name = (board or "").strip()
+    if not board_name:
+        raise ValueError("请选择要筛选的板块")
+    candidates = fetch_board_stocks(board_name)
+    source_key = candidates[0].get("source") if candidates else None
+    data_source = PROVIDER_LABELS.get(source_key, source_key) if source_key else None
     scored = []
     insufficient_history_count = 0
     failures = []
@@ -437,7 +455,7 @@ def main_board_chinext_top_stocks(db, limit: int = 10):
             if result["status"] != "ok":
                 insufficient_history_count += 1
                 continue
-            result["board"] = stock["board"]
+            result["board"] = board_name
             scored.append(result)
 
     scored.sort(key=lambda result: (-result["total_score"], result["symbol"]))
@@ -446,7 +464,9 @@ def main_board_chinext_top_stocks(db, limit: int = 10):
     if selected:
         add_scored_stocks_to_management(db, selected)
     return {
+        "board": board_name,
         "limit": limit,
+        "data_source": data_source,
         "minimum_score_exclusive": 80,
         "candidate_count": len(candidates),
         "scored_count": len(scored),
@@ -455,7 +475,7 @@ def main_board_chinext_top_stocks(db, limit: int = 10):
         "error_count": len(failures),
         "failures": failures[:10],
         "managed_stock_count": len(selected),
-        "data_scope": "仅筛选当前在市的主板和创业板股票，排除ST及退市标记；每次从行情源获取股票清单和日线，不读取或更新本地历史行情。入选结果自动加入股票管理列表。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
+        "data_scope": f"仅筛选「{board_name}」板块当前在市股票，排除ST及退市标记；每次从行情源获取板块成分股和日线，不读取或更新本地历史行情。入选结果自动加入股票管理列表。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
         "stocks": selected,
     }
 

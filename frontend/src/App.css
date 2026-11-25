@@ -123,6 +123,7 @@
 .notice span { flex: 1; }
 .notice button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 20.7px; line-height: 1; }
 .notice-error { border-color: rgba(221, 100, 111, .28); background: rgba(113, 42, 52, .16); color: #ef9ca3; }
+.notice-warning { border-color: rgba(224, 176, 88, .28); background: rgba(110, 80, 26, .16); color: #eccb8b; }
 .notice-success { border-color: rgba(88, 195, 164, .25); background: rgba(28, 97, 82, .15); color: #88dec7; }
 
 .hero-panel { position: relative; display: flex; min-height: 226px; overflow: hidden; align-items: center; justify-content: space-between; padding: 28px 32px; border: 1px solid #203b43; border-radius: 13px; background: linear-gradient(112deg, #14252d 0%, #14202d 48%, #172338 100%); box-shadow: 0 15px 40px rgba(0, 0, 0, .13); }

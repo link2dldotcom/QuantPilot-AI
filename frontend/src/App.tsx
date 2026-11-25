@@ -380,7 +380,21 @@ type BoardRankStock = {
   patterns: string[]
 }
 
+type BoardOption = {
+  name: string
+  code: string | null
+}
+
+type BoardOptionList = {
+  count: number
+  data_source?: string | null
+  warning?: string | null
+  boards: BoardOption[]
+}
+
 type BoardRankingResult = {
+  board?: string | null
+  data_source?: string | null
   limit: number
   minimum_score_exclusive: number
   candidate_count: number
@@ -395,6 +409,7 @@ type BoardRankingResult = {
 }
 
 const boardRankingStorageKey = 'quantpilot-ai.board-ranking-result'
+const boardSelectionStorageKey = 'quantpilot-ai.board-selection'
 const industryRotationStorageKey = 'quantpilot-ai.industry-rotation-result'
 const marketReviewStorageKey = 'quantpilot-ai.market-review-result'
 const strategyPoolStorageKey = 'quantpilot-ai.strategy-pool-result'
@@ -1138,20 +1153,20 @@ function App() {
     }
   }
 
-  async function runBoardRanking() {
+  async function runBoardRanking(board: string) {
     setBusy('board-stocks')
     setError('')
     setNotice('')
     try {
-      const result = await request<BoardRankingResult>('/api/main-board-chinext-top-stocks')
+      const result = await request<BoardRankingResult>(`/api/board-top-stocks?board=${encodeURIComponent(board)}`)
       setBoardRankingResult(result)
       const saved = saveBoardRankingResult(result)
       const managedStocks = await request<Stock[]>('/api/stocks')
       setStocks(managedStocks)
-      setNotice(`筛选完成，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票，已将展示的 ${result.managed_stock_count} 只加入股票管理列表${result.error_count > 0 ? `，${result.error_count} 只行情获取失败` : ''}`)
+      setNotice(`「${result.board ?? board}」筛选完成，找到 ${result.qualified_count} 只评分大于${result.minimum_score_exclusive}的股票，已将展示的 ${result.managed_stock_count} 只加入股票管理列表${result.error_count > 0 ? `，${result.error_count} 只行情获取失败` : ''}`)
       if (!saved) setError('筛选结果已显示，但未能保存到本地；刷新页面后可能无法恢复')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '主板和创业板筛选失败')
+      setError(cause instanceof Error ? cause.message : '板块筛选失败')
     } finally {
       setBusy(null)
     }
@@ -1535,7 +1550,7 @@ function App() {
     { id: 'strategy-pool', label: '股票池筛选', icon: 'chart' },
     { id: 'industry-rotation', label: '行业轮动', icon: 'chart' },
     { id: 'market-review', label: '大盘复盘', icon: 'chart' },
-    { id: 'board-stocks', label: '高分选股', icon: 'scan' },
+    { id: 'board-stocks', label: '板块选股', icon: 'scan' },
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'long-term', label: '中长期策略', icon: 'chart' },
     { id: 'candlestick', label: 'K线形态口诀', icon: 'scan' },
@@ -1548,7 +1563,7 @@ function App() {
     'strategy-pool': { eyebrow: '策略筛选', title: '管理股票池策略筛选', description: '将买卖策略应用于当前管理的股票，依据本地已缓存日线查看操作信号。' },
     'industry-rotation': { eyebrow: '行业复盘', title: '行业板块轮动与资金流向', description: '对照即时及 3/5/10/20 日行业涨跌和净流向，观察行业强弱与资金变化。' },
     'market-review': { eyebrow: '跨市场观察', title: 'A股大盘复盘报告', description: '对照前一美股交易时段与最新完成的A股交易日，查看主要指数表现和方向关系。' },
-    'board-stocks': { eyebrow: '高分选股', title: '主板 / 创业板高分股', description: '排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
+    'board-stocks': { eyebrow: '板块选股', title: '行业板块高分股', description: '选择行业板块，排除ST和退市股票，在线筛选评分大于80的前10只，并自动加入股票管理列表。' },
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     'long-term': { eyebrow: '中长期研究', title: '中长期趋势策略', description: '结合月/周/日趋势、已确认 Pivot、经典形态与六因子评分，给出观察信号与仓位建议。' },
     candlestick: { eyebrow: '形态研究', title: 'K线形态口诀策略', description: '按单根、双根、三根K线组合与经典形态口诀识别信号，结合趋势、量能、动能与多周期共振评分。' },
@@ -1743,7 +1758,7 @@ function App() {
             <BoardStocksRanking
               result={boardRankingResult}
               busy={busy === 'board-stocks'}
-              onRun={() => void runBoardRanking()}
+              onRun={(board) => void runBoardRanking(board)}
             />
           )}
 
@@ -2162,26 +2177,75 @@ function MarketReviewView({ result, busy, onRun }: {
 function BoardStocksRanking({ result, busy, onRun }: {
   result: BoardRankingResult | null
   busy: boolean
-  onRun: () => void
+  onRun: (board: string) => void
 }) {
+  const [boards, setBoards] = useState<BoardOption[]>([])
+  const [board, setBoard] = useState(() => window.localStorage.getItem(boardSelectionStorageKey) ?? '')
+  const [boardsBusy, setBoardsBusy] = useState(false)
+  const [boardsError, setBoardsError] = useState('')
+  const [boardsWarning, setBoardsWarning] = useState('')
+
+  useEffect(() => {
+    let active = true
+    setBoardsBusy(true)
+    request<BoardOptionList>('/api/board-industries')
+      .then((data) => {
+        if (!active) return
+        setBoards(data.boards)
+        setBoardsWarning(data.warning ?? '')
+        setBoard((current) => {
+          if (current && data.boards.some((item) => item.name === current)) return current
+          return data.boards[0]?.name ?? ''
+        })
+      })
+      .catch((cause) => {
+        if (active) setBoardsError(cause instanceof Error ? cause.message : '板块列表获取失败')
+      })
+      .finally(() => {
+        if (active) setBoardsBusy(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  function changeBoard(value: string) {
+    setBoard(value)
+    window.localStorage.setItem(boardSelectionStorageKey, value)
+  }
+
+  const activeBoard = result?.board ?? board
+
   return (
     <>
       <section className="toolbar-panel">
-        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>主板与创业板高分筛选</strong><p>排除ST及退市股票；每次在线获取日线，不读取本地历史行情，入选结果自动加入股票管理列表。</p></div></div>
-        <button className="button button-primary" onClick={onRun} disabled={busy}><Icon name="refresh" />{busy ? '筛选中…' : '开始筛选'}</button>
+        <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>行业板块高分筛选</strong><p>选择板块后在线获取成分股日线并评分；排除ST及退市股票，评分大于80的前10名自动加入股票管理列表。</p></div></div>
+        <div className="topbar-actions">
+          <label className="symbol-picker">
+            <span>板块</span>
+            <select value={board} onChange={(event) => changeBoard(event.target.value)} disabled={boardsBusy || boards.length === 0}>
+              {boards.length === 0 && <option value="">{boardsBusy ? '加载板块…' : '暂无板块'}</option>}
+              {boards.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+          </label>
+          <button className="button button-primary" onClick={() => onRun(board)} disabled={busy || boardsBusy || !board}><Icon name="refresh" />{busy ? '筛选中…' : '开始筛选'}</button>
+        </div>
       </section>
+
+      {boardsError && <div className="notice notice-error" role="alert"><strong>板块列表获取失败</strong><span>{boardsError}</span></div>}
+      {!boardsError && boardsWarning && <div className="notice notice-warning" role="status"><strong>备用数据源</strong><span>{boardsWarning}</span></div>}
 
       {result ? (
         <>
           <section className="stats-grid">
-            <StatCard label="候选股票" value={String(result.candidate_count)} detail="已排除ST和退市股票" icon="stocks" tone="blue" />
+            <StatCard label="板块成分股" value={String(result.candidate_count)} detail={`「${activeBoard || '—'}」已排除ST和退市股票`} icon="stocks" tone="blue" />
             <StatCard label="有效评分" value={String(result.scored_count)} detail={`在线历史不足 ${result.insufficient_history_count} 只`} icon="scan" tone="violet" />
             <StatCard label={`评分大于${result.minimum_score_exclusive}`} value={String(result.qualified_count)} detail={`合计最多返回 ${result.limit} 只`} icon="chart" tone="green" />
             <StatCard label="行情获取失败" value={String(result.error_count)} detail="行情源请求失败或评分异常" icon="sync" tone="amber" />
           </section>
 
           <section className="panel active-sector-panel">
-            <PanelHeading title={`评分大于80的前${result.limit}名`} subtitle="主板和创业板合并排名，按总分从高到低排序；结果保存在当前浏览器中" />
+            <PanelHeading title={`${activeBoard ? `${activeBoard} · ` : ''}评分大于${result.minimum_score_exclusive}的前${result.limit}名`} subtitle="所选板块内按总分从高到低排序；结果保存在当前浏览器中" />
             <div className="table-scroll">
               <table className="data-table">
                 <thead><tr><th>排名</th><th>板块</th><th>股票</th><th>评分</th><th>信号</th><th>覆盖率</th><th>日期</th></tr></thead>
@@ -2208,6 +2272,7 @@ function BoardStocksRanking({ result, busy, onRun }: {
                 </tbody>
               </table>
             </div>
+            {result.data_source && <div className="table-footnote">本次板块成分股数据源：{result.data_source}</div>}
             <div className="table-footnote">{result.data_scope}</div>
             {result.error_count > 0 && (
               <div className="table-footnote">
@@ -2218,7 +2283,7 @@ function BoardStocksRanking({ result, busy, onRun }: {
           </section>
         </>
       ) : (
-        <div className="empty-backtest"><div className="empty-chart"><Icon name="scan" /></div><h3>查找主板和创业板中评分大于80的前十只股票</h3><p>点击开始筛选后，会从行情源获取全部候选股的最新日线，并复用现有评分模型在线计算；不会读取或更新本地历史行情。评分超过80的股票不足10只时只展示实际达标结果，行情请求可能耗时较长或受到限流。</p></div>
+        <div className="empty-backtest"><div className="empty-chart"><Icon name="scan" /></div><h3>选择一个行业板块，筛选评分大于80的前十只股票</h3><p>点击开始筛选后，会从行情源获取该板块全部成分股的最新日线，并复用现有评分模型在线计算；不会读取或更新本地历史行情。评分超过80的股票不足10只时只展示实际达标结果，行情请求可能耗时较长或受到限流。</p></div>
       )}
     </>
   )

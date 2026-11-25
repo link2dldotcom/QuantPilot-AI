@@ -49,6 +49,20 @@ _joinquant_request_lock = threading.Lock()
 _joinquant_authenticated = False
 _tushare_request_lock = threading.Lock()
 
+PROVIDER_LABELS = {
+    "tushare": "Tushare",
+    "eastmoney": "东方财富",
+    "tencent": "腾讯",
+    "baostock": "BaoStock",
+    "joinquant": "聚宽",
+    "sina": "新浪",
+}
+_SINA_INDUSTRY_CACHE_SECONDS = 600
+_BAOSTOCK_INDUSTRY_CACHE_SECONDS = 6 * 60 * 60
+_industry_cache_lock = threading.Lock()
+_sina_industry_cache: tuple[float, pd.DataFrame] | None = None
+_baostock_industry_cache: tuple[float, pd.DataFrame] | None = None
+
 
 class EastmoneyCircuitOpenError(RuntimeError):
     """Raised when Eastmoney calls are skipped during the rate-limit cooldown."""
@@ -760,20 +774,13 @@ def _provider_fallback_warning(
         (error for provider, error in failures if provider == "eastmoney"),
         None,
     )
-    providers = {
-        "tushare": "Tushare",
-        "eastmoney": "东方财富",
-        "tencent": "腾讯",
-        "baostock": "BaoStock",
-        "joinquant": "聚宽",
-    }
     failed_names = "、".join(
-        providers.get(provider, provider)
+        PROVIDER_LABELS.get(provider, provider)
         for provider, _ in failures
     )
     warning = (
         f"{failed_names}{data_type}数据源不可用，"
-        f"已切换{providers.get(selected_provider, selected_provider)}备用源"
+        f"已切换{PROVIDER_LABELS.get(selected_provider, selected_provider)}备用源"
     )
     if isinstance(eastmoney_error, EastmoneyCircuitOpenError):
         return f"{eastmoney_error}；{warning}"
@@ -856,48 +863,274 @@ def fetch_stock_name(symbol: str) -> str | None:
     return name or None
 
 
-def fetch_main_board_chinext_stocks() -> list[dict]:
-    """Fetch the current main-board and ChiNext stock universe from Eastmoney."""
-    frame = _call_eastmoney(ak.stock_zh_a_spot_em)
-    if frame is None or frame.empty:
-        raise ValueError("Eastmoney returned no A-share spot data")
+def _sina_industry_frame() -> pd.DataFrame:
+    global _sina_industry_cache
+    with _industry_cache_lock:
+        cached = _sina_industry_cache
+    if (
+        cached is not None
+        and time.monotonic() - cached[0] < _SINA_INDUSTRY_CACHE_SECONDS
+    ):
+        return cached[1]
 
-    required = {"代码", "名称"}
+    frame = ak.stock_sector_spot(indicator="新浪行业")
+    if frame is None or frame.empty:
+        raise ValueError("Sina returned no industry sector data")
+    required = {"label", "板块"}
     missing = required.difference(frame.columns)
     if missing:
-        raise ValueError(f"A-share spot response missing columns: {sorted(missing)}")
+        raise ValueError(f"Sina industry response missing columns: {sorted(missing)}")
 
+    with _industry_cache_lock:
+        _sina_industry_cache = (time.monotonic(), frame)
+    return frame
+
+
+def _baostock_industry_frame() -> pd.DataFrame:
+    global _baostock_industry_cache
+    with _industry_cache_lock:
+        cached = _baostock_industry_cache
+    if (
+        cached is not None
+        and time.monotonic() - cached[0] < _BAOSTOCK_INDUSTRY_CACHE_SECONDS
+    ):
+        return cached[1]
+
+    frame = _call_baostock(bs.query_stock_industry)
+    if frame is None or frame.empty:
+        raise ValueError("BaoStock returned no industry classification data")
+    required = {"code", "code_name", "industry"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(
+            f"BaoStock industry response missing columns: {sorted(missing)}"
+        )
+
+    with _industry_cache_lock:
+        _baostock_industry_cache = (time.monotonic(), frame)
+    return frame
+
+
+def _industry_display_name(raw) -> str:
+    if raw is None or pd.isna(raw):
+        return ""
+    name = str(raw).strip()
+    if not name:
+        return ""
+    return re.sub(r"^[A-Z]\d{2}", "", name).strip() or name
+
+
+def _normalize_board_symbol(value) -> str | None:
+    if value is None or pd.isna(value):
+        return None
+    symbol = str(value).strip()
+    if not symbol:
+        return None
+    if symbol.endswith(".0"):
+        symbol = symbol[:-2]
+    if "." in symbol:
+        symbol = symbol.rsplit(".", 1)[-1]
+    if not symbol.isdigit():
+        return None
+    symbol = symbol.zfill(6)
+    if len(symbol) != 6 or symbol[0] not in "013468":
+        return None
+    return symbol
+
+
+def _board_stock_rows(rows, board_name: str, source: str) -> list[dict]:
     stocks_by_symbol = {}
-    for item in frame[["代码", "名称"]].dropna(subset=["代码"]).to_dict("records"):
-        symbol = str(item["代码"]).strip()
-        if symbol.endswith(".0"):
-            symbol = symbol[:-2]
-        if not symbol.isdigit():
+    for raw_symbol, raw_name in rows:
+        symbol = _normalize_board_symbol(raw_symbol)
+        if symbol is None:
             continue
-        symbol = symbol.zfill(6)
-        if len(symbol) != 6:
-            continue
-
-        if symbol.startswith(("000", "001", "002", "003", "600", "601", "603", "605")):
-            board = "主板"
-        elif symbol.startswith(("300", "301")):
-            board = "创业板"
-        else:
-            continue
-
-        name = None if pd.isna(item["名称"]) else str(item["名称"]).strip()
+        name = None if raw_name is None or pd.isna(raw_name) else str(raw_name).strip()
         normalized_name = (name or "").upper()
         if normalized_name.startswith(("ST", "*ST", "S*ST", "退市")):
             continue
         stocks_by_symbol[symbol] = {
             "symbol": symbol,
             "name": name or None,
-            "board": board,
+            "board": board_name,
+            "source": source,
         }
 
     if not stocks_by_symbol:
-        raise ValueError("A-share spot data contained no main-board or ChiNext stocks")
+        raise ValueError(f"Board {board_name} contained no eligible A-share stocks")
     return [stocks_by_symbol[symbol] for symbol in sorted(stocks_by_symbol)]
+
+
+def _eastmoney_industry_boards() -> list[dict]:
+    frame = _call_eastmoney(ak.stock_board_industry_name_em)
+    if frame is None or frame.empty:
+        raise ValueError("Eastmoney returned no industry board data")
+
+    required = {"板块名称"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"Industry board response missing columns: {sorted(missing)}")
+
+    codes = frame["板块代码"] if "板块代码" in frame.columns else [None] * len(frame)
+    boards = {}
+    for name, code in zip(frame["板块名称"], codes):
+        board_name = "" if pd.isna(name) else str(name).strip()
+        if not board_name:
+            continue
+        boards[board_name] = {
+            "name": board_name,
+            "code": None if code is None or pd.isna(code) else str(code).strip() or None,
+        }
+
+    if not boards:
+        raise ValueError("Industry board response contained no board names")
+    return [boards[name] for name in sorted(boards)]
+
+
+def _sina_industry_boards() -> list[dict]:
+    frame = _sina_industry_frame()
+    boards = {}
+    for item in frame[["label", "板块"]].to_dict("records"):
+        name = "" if pd.isna(item["板块"]) else str(item["板块"]).strip()
+        if not name:
+            continue
+        label = None if pd.isna(item["label"]) else str(item["label"]).strip()
+        boards[name] = {"name": name, "code": label or None}
+
+    if not boards:
+        raise ValueError("Sina industry response contained no board names")
+    return [boards[name] for name in sorted(boards)]
+
+
+def _baostock_industry_boards() -> list[dict]:
+    frame = _baostock_industry_frame()
+    boards = {}
+    for raw in frame["industry"].fillna("").astype(str):
+        name = _industry_display_name(raw)
+        if not name:
+            continue
+        boards[name] = {"name": name, "code": raw.strip()}
+
+    if not boards:
+        raise ValueError("BaoStock industry response contained no board names")
+    return [boards[name] for name in sorted(boards)]
+
+
+def fetch_industry_boards() -> dict:
+    """Fetch industry boards, falling back from Eastmoney to Sina and BaoStock."""
+    failures: list[tuple[str, Exception]] = []
+    providers = (
+        ("eastmoney", _eastmoney_industry_boards),
+        ("sina", _sina_industry_boards),
+        ("baostock", _baostock_industry_boards),
+    )
+    for provider, fetch in providers:
+        try:
+            boards = fetch()
+        except Exception as exc:
+            failures.append((provider, exc))
+            continue
+
+        warning = (
+            _provider_fallback_warning("行业板块", failures, provider)
+            if failures
+            else None
+        )
+        return {
+            "data_source": provider,
+            "data_source_label": PROVIDER_LABELS.get(provider, provider),
+            "warning": warning,
+            "boards": boards,
+        }
+
+    raise RuntimeError(
+        "行业板块数据源均不可用："
+        + "；".join(f"{provider}: {error}" for provider, error in failures)
+    )
+
+
+def _eastmoney_board_stocks(board_name: str) -> list[dict]:
+    frame = _call_eastmoney(lambda: ak.stock_board_industry_cons_em(symbol=board_name))
+    if frame is None or frame.empty:
+        raise ValueError(f"Eastmoney returned no constituents for board: {board_name}")
+
+    required = {"代码", "名称"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"Board constituent response missing columns: {sorted(missing)}")
+
+    records = frame[["代码", "名称"]].dropna(subset=["代码"]).to_dict("records")
+    return _board_stock_rows(
+        ((item["代码"], item["名称"]) for item in records),
+        board_name,
+        "eastmoney",
+    )
+
+
+def _sina_board_stocks(board_name: str) -> list[dict]:
+    frame = _sina_industry_frame()
+    matches = frame[
+        frame["板块"].fillna("").astype(str).str.strip() == board_name
+    ]
+    if matches.empty:
+        raise ValueError(f"Sina industry board not found: {board_name}")
+
+    label = str(matches.iloc[0]["label"]).strip()
+    detail = ak.stock_sector_detail(sector=label)
+    if detail is None or detail.empty:
+        raise ValueError(f"Sina returned no constituents for board: {board_name}")
+
+    required = {"code", "name"}
+    missing = required.difference(detail.columns)
+    if missing:
+        raise ValueError(f"Sina constituent response missing columns: {sorted(missing)}")
+
+    records = detail[["code", "name"]].dropna(subset=["code"]).to_dict("records")
+    return _board_stock_rows(
+        ((item["code"], item["name"]) for item in records),
+        board_name,
+        "sina",
+    )
+
+
+def _baostock_board_stocks(board_name: str) -> list[dict]:
+    frame = _baostock_industry_frame()
+    raw_names = frame["industry"].fillna("").astype(str).str.strip()
+    display_names = raw_names.map(_industry_display_name)
+    matches = frame[(raw_names == board_name) | (display_names == board_name)]
+    if matches.empty:
+        raise ValueError(f"BaoStock industry board not found: {board_name}")
+
+    records = matches[["code", "code_name"]].dropna(subset=["code"]).to_dict("records")
+    return _board_stock_rows(
+        ((item["code"], item["code_name"]) for item in records),
+        board_name,
+        "baostock",
+    )
+
+
+def fetch_board_stocks(board: str) -> list[dict]:
+    """Fetch board constituents, falling back from Eastmoney to Sina and BaoStock."""
+    board_name = (board or "").strip()
+    if not board_name:
+        raise ValueError("Board name is required")
+
+    failures: list[tuple[str, Exception]] = []
+    providers = (
+        ("eastmoney", lambda: _eastmoney_board_stocks(board_name)),
+        ("sina", lambda: _sina_board_stocks(board_name)),
+        ("baostock", lambda: _baostock_board_stocks(board_name)),
+    )
+    for provider, fetch in providers:
+        try:
+            return fetch()
+        except Exception as exc:
+            failures.append((provider, exc))
+            continue
+
+    raise RuntimeError(
+        "板块成分股数据源均不可用："
+        + "；".join(f"{provider}: {error}" for provider, error in failures)
+    )
 
 
 def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:

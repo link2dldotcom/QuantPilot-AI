@@ -30,7 +30,8 @@ from app.repository import upsert_stock, get_stocks
 from app.services import (
     industry_rotation_review as get_industry_rotation_review,
     market_review_report as get_market_review_report,
-    main_board_chinext_top_stocks as get_main_board_chinext_top_stocks,
+    board_top_stocks as get_board_top_stocks,
+    industry_board_options as get_industry_board_options,
     scan_universe,
     sync_symbol,
     sync_market_index,
@@ -207,14 +208,32 @@ def market_review():
         ) from exc
 
 
-@app.get("/api/main-board-chinext-top-stocks")
-def main_board_chinext_top_stocks(db: Session = Depends(get_db)):
+@app.get("/api/board-industries")
+def board_industries():
     try:
-        return get_main_board_chinext_top_stocks(db)
+        return get_industry_board_options()
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Main-board/ChiNext ranking failed: {exc}",
+            detail=f"Industry board list failed: {exc}",
+        ) from exc
+
+
+@app.get("/api/board-top-stocks")
+@app.get("/api/main-board-chinext-top-stocks")
+def board_top_stocks(
+    board: str = Query(..., min_length=1, description="行业板块名称"),
+    limit: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+):
+    try:
+        return get_board_top_stocks(db, board=board, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Board ranking failed: {exc}",
         ) from exc
 
 

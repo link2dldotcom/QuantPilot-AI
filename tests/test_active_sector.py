@@ -90,11 +90,11 @@ def test_fetch_stock_name_reads_company_short_name(monkeypatch):
     assert data_provider.fetch_stock_name("300001") == "示例公司"
 
 
-def test_fetch_main_board_chinext_stocks_filters_online_universe(monkeypatch):
+def test_fetch_board_stocks_filters_board_constituents(monkeypatch):
     monkeypatch.setattr(
         data_provider.ak,
-        "stock_zh_a_spot_em",
-        lambda: pd.DataFrame(
+        "stock_board_industry_cons_em",
+        lambda symbol: pd.DataFrame(
             {
                 "代码": [
                     "000001", "000002", "000003", "000004", "003001",
@@ -108,15 +108,136 @@ def test_fetch_main_board_chinext_stocks_filters_online_universe(monkeypatch):
         ),
     )
 
-    result = data_provider.fetch_main_board_chinext_stocks()
+    result = data_provider.fetch_board_stocks("半导体")
 
-    assert [(item["symbol"], item["board"]) for item in result] == [
-        ("000001", "主板"),
-        ("003001", "主板"),
-        ("300001", "创业板"),
-        ("301001", "创业板"),
-        ("600001", "主板"),
+    assert [item["symbol"] for item in result] == [
+        "000001",
+        "003001",
+        "300001",
+        "301001",
+        "600001",
+        "688001",
+        "830001",
     ]
+    assert all(item["board"] == "半导体" for item in result)
+
+
+def test_fetch_industry_boards_returns_sorted_names(monkeypatch):
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_board_industry_name_em",
+        lambda: pd.DataFrame(
+            {
+                "板块名称": ["半导体", "白酒", "半导体"],
+                "板块代码": ["BK1036", "BK0896", "BK1036"],
+            }
+        ),
+    )
+
+    result = data_provider.fetch_industry_boards()
+
+    assert result["data_source"] == "eastmoney"
+    assert result["warning"] is None
+    assert [item["name"] for item in result["boards"]] == sorted(["半导体", "白酒"])
+    assert [item["code"] for item in result["boards"]] == ["BK1036", "BK0896"]
+
+
+def _raise_runtime_error(*args, **kwargs):
+    raise RuntimeError("provider unavailable")
+
+
+def test_fetch_industry_boards_falls_back_to_sina(monkeypatch):
+    monkeypatch.setattr(data_provider, "_sina_industry_cache", None)
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_board_industry_name_em",
+        _raise_runtime_error,
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_sector_spot",
+        lambda indicator: pd.DataFrame(
+            {
+                "label": ["new_blhy", "new_dlhy"],
+                "板块": ["玻璃行业", "电力行业"],
+            }
+        ),
+    )
+
+    result = data_provider.fetch_industry_boards()
+
+    assert result["data_source"] == "sina"
+    assert result["data_source_label"] == "新浪"
+    assert {item["name"] for item in result["boards"]} == {"玻璃行业", "电力行业"}
+    assert result["warning"] and "东方财富" in result["warning"]
+
+
+def test_fetch_board_stocks_falls_back_to_sina(monkeypatch):
+    monkeypatch.setattr(data_provider, "_sina_industry_cache", None)
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_board_industry_cons_em",
+        _raise_runtime_error,
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_sector_spot",
+        lambda indicator: pd.DataFrame(
+            {"label": ["new_blhy"], "板块": ["玻璃行业"]}
+        ),
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_sector_detail",
+        lambda sector: pd.DataFrame(
+            {
+                "code": ["600176", "000001", "300001"],
+                "name": ["中国巨石", "ST示例", "创业一"],
+            }
+        ),
+    )
+
+    result = data_provider.fetch_board_stocks("玻璃行业")
+
+    assert [item["symbol"] for item in result] == ["300001", "600176"]
+    assert all(item["board"] == "玻璃行业" for item in result)
+    assert all(item["source"] == "sina" for item in result)
+
+
+def test_fetch_board_stocks_falls_back_to_baostock(monkeypatch):
+    monkeypatch.setattr(data_provider, "_sina_industry_cache", None)
+    monkeypatch.setattr(data_provider, "_baostock_industry_cache", None)
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_board_industry_cons_em",
+        _raise_runtime_error,
+    )
+    monkeypatch.setattr(
+        data_provider.ak,
+        "stock_sector_spot",
+        _raise_runtime_error,
+    )
+    monkeypatch.setattr(
+        data_provider,
+        "_baostock_industry_frame",
+        lambda: pd.DataFrame(
+            {
+                "code": ["sh.600000", "sz.000001", "sz.300001"],
+                "code_name": ["浦发银行", "平安银行", "创业一"],
+                "industry": [
+                    "J66货币金融服务",
+                    "J66货币金融服务",
+                    "C39计算机、通信和其他电子设备制造业",
+                ],
+            }
+        ),
+    )
+
+    result = data_provider.fetch_board_stocks("货币金融服务")
+
+    assert [item["symbol"] for item in result] == ["000001", "600000"]
+    assert all(item["board"] == "货币金融服务" for item in result)
+    assert all(item["source"] == "baostock" for item in result)
 
 
 def test_sync_symbol_saves_missing_stock_name(monkeypatch):
@@ -157,20 +278,16 @@ def test_sync_symbol_saves_missing_stock_name(monkeypatch):
         assert db.get(Stock, "300001").name == "示例公司"
 
 
-def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch):
+def test_board_ranking_returns_top_ten_strictly_over_80(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     symbols = [f"000{number:03d}" for number in range(1, 12)]
     symbols.append("300001")
     candidates = [
-        {
-            "symbol": symbol,
-            "name": symbol,
-            "board": "创业板" if symbol.startswith("3") else "主板",
-        }
+        {"symbol": symbol, "name": symbol, "board": "半导体"}
         for symbol in symbols
     ]
-    monkeypatch.setattr(services, "fetch_main_board_chinext_stocks", lambda: candidates)
+    monkeypatch.setattr(services, "fetch_board_stocks", lambda board: candidates)
 
     def fake_score_online_symbol(symbol, name):
         if symbol == "000011":
@@ -201,15 +318,16 @@ def test_main_board_chinext_ranking_returns_top_ten_strictly_over_80(monkeypatch
             )
         )
         db.commit()
-        result = services.main_board_chinext_top_stocks(db)
+        result = services.board_top_stocks(db, board="半导体")
 
+    assert result["board"] == "半导体"
     assert result["candidate_count"] == 12
     assert result["scored_count"] == 11
     assert result["qualified_count"] == 11
     assert len(result["stocks"]) == 10
     assert result["stocks"][0]["symbol"] == "300001"
     assert all(stock["total_score"] > 80 for stock in result["stocks"])
-    assert "688001" not in [stock["symbol"] for stock in result["stocks"]]
+    assert all(stock["board"] == "半导体" for stock in result["stocks"])
     assert result["managed_stock_count"] == 10
     with Session(engine) as db:
         managed_stocks = db.query(Stock).filter(Stock.enabled.is_(True)).all()
