@@ -290,9 +290,9 @@
 .optional { color: #586578; font-size: 8.0px; }
 .form-hint { margin: -5px 0 0; color: #647287; font-size: 9.2px; line-height: 1.6; }
 
-.backtest-controls { display: grid; grid-template-columns: minmax(190px, 1fr) auto; gap: 15px 20px; align-items: center; padding: 15px 17px 11px; }
+.backtest-controls { display: grid; grid-template-columns: minmax(190px, 1fr) minmax(0, 3fr); gap: 15px 20px; align-items: center; padding: 15px 17px 11px; }
 .backtest-control-copy .violet-bg { border-color: rgba(162, 143, 233, .2); background: rgba(123, 105, 187, .12); color: #b0a1f0; }
-.control-fields { display: flex; align-items: flex-end; gap: 10px; }
+.control-fields { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 10px; }
 .control-fields label { min-width: 130px; }
 .input-with-prefix, .input-with-suffix { position: relative; display: flex; align-items: center; }
 .input-with-prefix > i, .input-with-suffix > i { position: absolute; z-index: 1; color: #718095; font-size: 9.2px; font-style: normal; }

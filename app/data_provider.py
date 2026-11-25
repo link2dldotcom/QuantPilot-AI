@@ -590,6 +590,9 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
             "pctChg": "pct_change",
         }
         required_source_columns = ("date", "open", "close", "high", "low", "volume")
+    elif provider == "sina":
+        column_map = {"date": "trade_date"}
+        required_source_columns = ("date", "open", "close", "high", "low", "volume")
     elif provider == "joinquant":
         column_map = {"money": "amount"}
         required_source_columns = ("open", "close", "high", "low", "volume")
@@ -639,6 +642,82 @@ def _normalize_daily_bars(raw: pd.DataFrame | None, provider: str) -> pd.DataFra
         df.drop_duplicates("trade_date", keep="last")
         [["trade_date", "open", "high", "low", "close", "volume", "amount", "turnover_rate", "pct_change"]]
         .reset_index(drop=True)
+    )
+
+
+def _sina_index_symbol(index_code: str) -> str:
+    if index_code.startswith("399"):
+        return f"sz{index_code}"
+    if index_code.startswith("000"):
+        return f"sh{index_code}"
+    raise ValueError(f"Unsupported Sina index code: {index_code}")
+
+
+def fetch_index_daily_bars(
+    index_code: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Fetch normalized daily OHLCV bars for an A-share index."""
+    start = start_date or settings.data_start_date
+    end = end_date or date.today().strftime("%Y%m%d")
+    start_ts = pd.to_datetime(start).date()
+    end_ts = pd.to_datetime(end).date()
+    providers = (
+        (
+            "eastmoney",
+            lambda: _call_eastmoney(
+                lambda: ak.index_zh_hist_em(
+                    symbol=index_code,
+                    period="daily",
+                    start_date=start,
+                    end_date=end,
+                )
+            ),
+        ),
+        (
+            "sina",
+            lambda: ak.index_zh_daily_sina(symbol=_sina_index_symbol(index_code)),
+        ),
+        (
+            "baostock",
+            lambda: _call_baostock(
+                lambda: bs.query_history_k_data_plus(
+                    _baostock_index_code(index_code),
+                    "date,open,high,low,close,volume,amount",
+                    start_date=_baostock_date(start),
+                    end_date=_baostock_date(end),
+                    frequency="d",
+                    adjustflag="3",
+                )
+            ),
+        ),
+    )
+    failures: list[tuple[str, Exception]] = []
+    for provider, fetch in providers:
+        try:
+            frame = _normalize_daily_bars(fetch(), provider)
+            if provider == "sina":
+                frame = frame[
+                    (frame["trade_date"] >= start_ts)
+                    & (frame["trade_date"] <= end_ts)
+                ].reset_index(drop=True)
+            if frame.empty:
+                raise ValueError(f"{provider} returned no index bars in range")
+        except Exception as exc:
+            failures.append((provider, exc))
+            continue
+
+        frame.attrs["data_source"] = provider
+        if failures:
+            frame.attrs["data_source_warning"] = _provider_fallback_warning(
+                "指数日线", failures, provider
+            )
+        return frame
+
+    raise RuntimeError(
+        "指数日线数据源均不可用："
+        + "；".join(f"{provider}: {error}" for provider, error in failures)
     )
 
 

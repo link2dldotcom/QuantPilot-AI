@@ -114,6 +114,10 @@ type LongTermChartPoint = {
 type LongTermAnalysis = {
   strategy: string
   symbol: string | null
+  instrument_type?: 'stock' | 'index'
+  instrument_name?: string | null
+  data_source?: string | null
+  data_source_warning?: string | null
   as_of_date: string
   bar_count: number
   indicators: Record<string, number | null>
@@ -169,6 +173,10 @@ type LongTermBacktestTrade = {
 type LongTermBacktest = {
   strategy: string
   symbol: string | null
+  instrument_type?: 'stock' | 'index'
+  instrument_name?: string | null
+  data_source?: string | null
+  data_source_warning?: string | null
   initial_capital: number
   ending_equity: number
   total_return_pct: number
@@ -181,6 +189,15 @@ type LongTermBacktest = {
   exit_score: number
   execution: string
   trades: LongTermBacktestTrade[]
+}
+
+type IndexOption = {
+  code: string
+  name: string
+}
+
+type IndexOptionList = {
+  indices: IndexOption[]
 }
 
 type AdviceCheck = {
@@ -418,6 +435,7 @@ const overviewMtfAdviceStorageKey = 'quantpilot-ai.overview-mtf-advice'
 const overviewStrategyStorageKey = 'quantpilot-ai.overview-strategy'
 const longTermAnalysisStorageKey = 'quantpilot-ai.long-term-analysis'
 const longTermBacktestStorageKey = 'quantpilot-ai.long-term-backtest'
+const longTermIndexStorageKey = 'quantpilot-ai.long-term-index-code'
 const candlestickAnalysisStorageKey = 'quantpilot-ai.candlestick-analysis'
 const candlestickBacktestStorageKey = 'quantpilot-ai.candlestick-backtest'
 
@@ -2852,11 +2870,36 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
   const [exitScore, setExitScore] = useState('45')
   const [analysis, setAnalysis] = useState<LongTermAnalysis | null>(() => loadLongTermResult(longTermAnalysisStorageKey, isLongTermAnalysis))
   const [backtest, setBacktest] = useState<LongTermBacktest | null>(() => loadLongTermResult(longTermBacktestStorageKey, isLongTermBacktest))
+  const [indices, setIndices] = useState<IndexOption[]>([])
+  const [indexCode, setIndexCode] = useState(() => {
+    try {
+      return window.localStorage.getItem(longTermIndexStorageKey) ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [busy, setBusy] = useState<'analysis' | 'backtest' | null>(null)
   const [error, setError] = useState('')
+  const isIndex = indexCode !== ''
+  const targetCode = isIndex ? indexCode : symbol
+  const targetName = isIndex ? indices.find((item) => item.code === indexCode)?.name ?? null : stockName
+
+  useEffect(() => {
+    let active = true
+    request<IndexOptionList>('/api/long-term/indices')
+      .then((data) => {
+        if (active) setIndices(data.indices)
+      })
+      .catch(() => {
+        if (active) setIndices([])
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   function validate(): string | null {
-    if (!symbol) return '请先在右上角选择标的'
+    if (!isIndex && !symbol) return '请先在右上角选择标的，或选择要分析的大盘指数'
     if (!(Number(capital) > 0)) return '初始资金必须为正数'
     if (!(Number(riskPct) > 0 && Number(riskPct) <= 10)) return '单笔风险需在 0-10% 之间'
     if (!(Number(atrMultiple) > 0 && Number(atrMultiple) <= 10)) return 'ATR 倍数需在 0-10 之间'
@@ -2867,14 +2910,32 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
   }
 
   function buildQuery(extra?: Record<string, string>): string {
-    return new URLSearchParams({
-      symbol,
+    const params: Record<string, string> = {
       initial_capital: capital,
       risk_pct: String(Number(riskPct) / 100),
       atr_multiple: atrMultiple,
       max_position_pct: String(Number(maxPositionPct) / 100),
       ...extra,
-    }).toString()
+    }
+    if (isIndex) {
+      params.code = indexCode
+    } else {
+      params.symbol = symbol
+    }
+    return new URLSearchParams(params).toString()
+  }
+
+  function endpoint(kind: 'analyze' | 'backtest'): string {
+    return `/api/long-term/${kind}${isIndex ? '-index' : ''}`
+  }
+
+  function changeIndex(value: string) {
+    setIndexCode(value)
+    try {
+      window.localStorage.setItem(longTermIndexStorageKey, value)
+    } catch {
+      // Ignore storage failures; selection still works for this session.
+    }
   }
 
   async function runAnalysis() {
@@ -2886,9 +2947,9 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
     setBusy('analysis')
     setError('')
     try {
-      const result = await request<LongTermAnalysis>(`/api/long-term/analyze?${buildQuery()}`)
+      const result = await request<LongTermAnalysis>(`${endpoint('analyze')}?${buildQuery()}`)
       setAnalysis(result)
-      saveLongTermResult(longTermAnalysisStorageKey, symbol, result)
+      saveLongTermResult(longTermAnalysisStorageKey, targetCode, result)
     } catch (err) {
       setError(err instanceof Error ? err.message : '中长期分析失败')
     } finally {
@@ -2905,9 +2966,9 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
     setBusy('backtest')
     setError('')
     try {
-      const result = await request<LongTermBacktest>(`/api/long-term/backtest?${buildQuery({ entry_score: entryScore, exit_score: exitScore, cost_rate: '0.001' })}`)
+      const result = await request<LongTermBacktest>(`${endpoint('backtest')}?${buildQuery({ entry_score: entryScore, exit_score: exitScore, cost_rate: '0.001' })}`)
       setBacktest(result)
-      saveLongTermResult(longTermBacktestStorageKey, symbol, result)
+      saveLongTermResult(longTermBacktestStorageKey, targetCode, result)
     } catch (err) {
       setError(err instanceof Error ? err.message : '中长期回测失败')
     } finally {
@@ -2924,32 +2985,47 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
           <span className="toolbar-icon violet-bg"><Icon name="chart" /></span>
           <div>
             <h3>中长期策略参数</h3>
-            <p>{symbol ? `${symbol} ${stockName ?? ''} · 月/周/日趋势 + 已确认 Pivot + 六因子评分` : '请先在右上角选择标的'}</p>
+            <p>{targetCode ? `${targetCode} ${targetName ?? ''} · ${isIndex ? '大盘指数日线' : '个股日线'} · 月/周/日趋势 + 已确认 Pivot + 六因子评分` : '请先在右上角选择标的，或选择大盘指数'}</p>
           </div>
         </div>
         <div className="control-fields">
+          <label>分析对象
+            <select value={indexCode} onChange={(event) => changeIndex(event.target.value)}>
+              <option value="">个股 · {symbol || '未选择'}</option>
+              {indices.map((item) => (
+                <option key={item.code} value={item.code}>{item.name} · {item.code}</option>
+              ))}
+            </select>
+          </label>
           <label>初始资金 <span className="input-with-prefix"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => setCapital(event.target.value)} /></span></label>
           <label>单笔风险 %<input type="number" min="0.1" max="10" step="0.1" value={riskPct} onChange={(event) => setRiskPct(event.target.value)} /></label>
           <label>ATR 倍数<input type="number" min="0.5" max="10" step="0.1" value={atrMultiple} onChange={(event) => setAtrMultiple(event.target.value)} /></label>
           <label>仓位上限 %<input type="number" min="1" max="100" step="1" value={maxPositionPct} onChange={(event) => setMaxPositionPct(event.target.value)} /></label>
           <label>买入评分<input type="number" min="0" max="100" step="1" value={entryScore} onChange={(event) => setEntryScore(event.target.value)} /></label>
           <label>卖出评分<input type="number" min="0" max="100" step="1" value={exitScore} onChange={(event) => setExitScore(event.target.value)} /></label>
-          <button className="button button-ghost" onClick={() => void runAnalysis()} disabled={busy !== null || !symbol}><Icon name="scan" />{busy === 'analysis' ? '分析中…' : '运行分析'}</button>
-          <button className="button button-primary" onClick={() => void runBacktest()} disabled={busy !== null || !symbol}><Icon name="chart" />{busy === 'backtest' ? '回测中…' : '运行回测'}</button>
+          <button className="button button-ghost" onClick={() => void runAnalysis()} disabled={busy !== null || !targetCode}><Icon name="scan" />{busy === 'analysis' ? '分析中…' : '运行分析'}</button>
+          <button className="button button-primary" onClick={() => void runBacktest()} disabled={busy !== null || !targetCode}><Icon name="chart" />{busy === 'backtest' ? '回测中…' : '运行回测'}</button>
         </div>
         <div className="strategy-note"><span>周期</span>月线 / 周线 / 日线 <i /><span>Pivot</span>确认后才生效 <i /><span>成交</span>收盘信号 · 次日开盘</div>
       </section>
 
       {error && <div className="notice notice-error" role="alert"><strong>操作未完成</strong><span>{error}</span><button onClick={() => setError('')} aria-label="关闭错误">×</button></div>}
+      {analysis?.instrument_type === 'index' && analysis.data_source_warning && (
+        <div className="notice notice-warning" role="status"><strong>备用数据源</strong><span>{analysis.data_source_warning}</span></div>
+      )}
 
       {analysis && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.symbol ? `结果标的 ${analysis.symbol} · ` : ''}${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
+            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.instrument_name ?? (analysis.symbol ? `结果标的 ${analysis.symbol}` : '')} · ${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
             <BacktestStat label="操作信号" value={analysis.signal.title} detail={analysis.signal.detail} tone={signalTone} />
             <BacktestStat label="周期共振" value={`${analysis.signal.up_timeframes} / 3`} detail="月线、周线、日线向上数量" tone={analysis.signal.up_timeframes >= 2 ? 'positive' : 'neutral'} />
-            <BacktestStat label="建议仓位" value={`${formatNumber(analysis.position.suggested_quantity, 0)} 股`} detail={`${formatMoney(analysis.position.position_value)} · 占总资金 ${formatNumber(analysis.position.position_pct, 1)}%`} tone="neutral" />
-            <BacktestStat label="止损价" value={formatNumber(analysis.position.stop_price, 2)} detail={`ATR ${formatNumber(analysis.position.atr14, 2)} · 2×ATR 风险`} tone="negative" />
+            {analysis.instrument_type === 'index' ? (
+              <BacktestStat label="模拟仓位" value={`${formatNumber(analysis.position.position_pct, 1)}%`} detail={`模拟市值 ${formatMoney(analysis.position.position_value)} · 按指数点位测算`} tone="neutral" />
+            ) : (
+              <BacktestStat label="建议仓位" value={`${formatNumber(analysis.position.suggested_quantity, 0)} 股`} detail={`${formatMoney(analysis.position.position_value)} · 占总资金 ${formatNumber(analysis.position.position_pct, 1)}%`} tone="neutral" />
+            )}
+            <BacktestStat label={analysis.instrument_type === 'index' ? '止损点位' : '止损价'} value={formatNumber(analysis.position.stop_price, 2)} detail={`ATR ${formatNumber(analysis.position.atr14, 2)} · 2×ATR 风险`} tone="negative" />
             <BacktestStat label="RSI / ATR" value={`${formatNumber(analysis.indicators.rsi14, 1)} / ${formatNumber(analysis.indicators.atr_pct, 2)}%`} detail={`MACD 柱 ${formatNumber(analysis.indicators.macd_hist, 3)}`} tone="neutral" />
           </section>
 
@@ -3038,7 +3114,7 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
       {backtest && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={`${backtest.symbol ? `结果标的 ${backtest.symbol} · ` : ''}${formatMoney(backtest.initial_capital)} 起步`} tone="neutral" />
+            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={[backtest.instrument_name ?? (backtest.symbol ? `结果标的 ${backtest.symbol}` : null), `${formatMoney(backtest.initial_capital)} 起步`].filter(Boolean).join(' · ')} tone="neutral" />
             <BacktestStat label="总收益" value={`${backtest.total_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.total_return_pct)}%`} detail={`${backtest.trade_count} 笔已完成交易`} tone={backtest.total_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="年化收益" value={`${backtest.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.annualized_return_pct)}%`} detail="按自然日折算" tone={backtest.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="最大回撤" value={`${formatNumber(backtest.max_drawdown_pct)}%`} detail="按每日收盘权益" tone="negative" />
@@ -3076,7 +3152,7 @@ function LongTermView({ symbol, stockName }: { symbol: string; stockName: string
         <div className="empty-backtest">
           <div className="empty-chart"><Icon name="chart" /></div>
           <h3>运行一次中长期分析</h3>
-          <p>选择标的后，系统会计算月/周/日趋势、ATR/RSI/MACD、已确认 Pivot、经典形态、六因子评分与建议仓位。</p>
+          <p>选择个股或大盘指数后，系统会计算月/周/日趋势、ATR/RSI/MACD、已确认 Pivot、经典形态、六因子评分与建议仓位。</p>
           <div className="empty-backtest-tags"><span>多周期趋势</span><span>已确认 Pivot</span><span>六因子评分</span><span>ATR 仓位</span></div>
         </div>
       )}
@@ -3337,7 +3413,7 @@ function CandlestickView({ symbol, stockName }: { symbol: string; stockName: str
       {backtest && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={`${backtest.symbol ? `结果标的 ${backtest.symbol} · ` : ''}${formatMoney(backtest.initial_capital)} 起步`} tone="neutral" />
+            <BacktestStat label="期末权益" value={formatMoney(backtest.ending_equity)} detail={[backtest.instrument_name ?? (backtest.symbol ? `结果标的 ${backtest.symbol}` : null), `${formatMoney(backtest.initial_capital)} 起步`].filter(Boolean).join(' · ')} tone="neutral" />
             <BacktestStat label="总收益" value={`${backtest.total_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.total_return_pct)}%`} detail={`${backtest.trade_count} 笔已完成交易`} tone={backtest.total_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="年化收益" value={`${backtest.annualized_return_pct >= 0 ? '+' : ''}${formatNumber(backtest.annualized_return_pct)}%`} detail="按自然日折算" tone={backtest.annualized_return_pct >= 0 ? 'positive' : 'negative'} />
             <BacktestStat label="最大回撤" value={`${formatNumber(backtest.max_drawdown_pct)}%`} detail="按每日收盘权益" tone="negative" />
