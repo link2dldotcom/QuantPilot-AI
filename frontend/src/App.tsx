@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import './App.css'
 
-type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'candlestick' | 'stocks'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'candlestick' | 'stock-agent' | 'stocks'
 type DailyStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'long_term_trend' | 'candlestick_pattern'
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
@@ -198,6 +198,34 @@ type IndexOption = {
 
 type IndexOptionList = {
   indices: IndexOption[]
+}
+
+type StockAgentStatus = {
+  default_provider: string
+  ollama: {
+    base_url: string
+    model: string
+    available: boolean
+    models?: string[]
+    error?: string
+  }
+  glm: {
+    base_url: string
+    model: string
+    configured: boolean
+  }
+}
+
+type StockAgentResult = {
+  provider: string
+  provider_label: string
+  model: string
+  content: string
+  symbol: string
+  name: string | null
+  as_of_date: string
+  warnings: string[]
+  context_markdown: string
 }
 
 type AdviceCheck = {
@@ -438,9 +466,17 @@ const longTermBacktestStorageKey = 'quantpilot-ai.long-term-backtest'
 const longTermIndexStorageKey = 'quantpilot-ai.long-term-index-code'
 const candlestickAnalysisStorageKey = 'quantpilot-ai.candlestick-analysis'
 const candlestickBacktestStorageKey = 'quantpilot-ai.candlestick-backtest'
+const stockAgentStorageKey = 'quantpilot-ai.stock-agent-result'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStockAgentResult(value: unknown): value is StockAgentResult {
+  return isRecord(value)
+    && typeof value.content === 'string'
+    && typeof value.symbol === 'string'
+    && typeof value.provider === 'string'
 }
 
 function isNullableNumber(value: unknown): value is number | null {
@@ -871,6 +907,7 @@ function Icon({ name }: { name: string }) {
     grid: 'M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z',
     scan: 'M4 7V4h3 M17 4h3v3 M20 17v3h-3 M7 20H4v-3 M7 12h10 M12 7v10',
     chart: 'M4 19V5 M4 19h17 M8 15l3-4 3 2 5-7',
+    ai: 'M12 3l1.6 4.9 4.9 1.6-4.9 1.6L12 16l-1.6-4.9L5.5 9.5l4.9-1.6z M18.5 15l.7 2.1 2.1.7-2.1.7-.7 2.1-.7-2.1-2.1-.7 2.1-.7z',
     stocks: 'M4 20V8l8-5 8 5v12z M9 20v-6h6v6 M8 9h.01 M16 9h.01',
     refresh: 'M20 7v5h-5 M4 17v-5h5 M5.5 9A7 7 0 0 1 18 6l2 2 M4 16l2 2a7 7 0 0 0 12.5-3',
     sync: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M5.64 5.64l2.12 2.12 M16.24 16.24l2.12 2.12 M18.36 5.64l-2.12 2.12 M7.76 16.24l-2.12 2.12 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
@@ -1572,6 +1609,7 @@ function App() {
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'long-term', label: '中长期策略', icon: 'chart' },
     { id: 'candlestick', label: 'K线形态口诀', icon: 'scan' },
+    { id: 'stock-agent', label: 'AI 个股分析', icon: 'ai' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
   ]
 
@@ -1585,6 +1623,7 @@ function App() {
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     'long-term': { eyebrow: '中长期研究', title: '中长期趋势策略', description: '结合月/周/日趋势、已确认 Pivot、经典形态与六因子评分，给出观察信号与仓位建议。' },
     candlestick: { eyebrow: '形态研究', title: 'K线形态口诀策略', description: '按单根、双根、三根K线组合与经典形态口诀识别信号，结合趋势、量能、动能与多周期共振评分。' },
+    'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '把本地行情、六因子评分、中长期与K线形态结果交给智谱 GLM-4-Flash（免费）归纳。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
 
@@ -1814,6 +1853,10 @@ function App() {
 
           {view === 'candlestick' && (
             <CandlestickView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
+          )}
+
+          {view === 'stock-agent' && (
+            <StockAgentView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
           )}
 
           {view === 'stocks' && (
@@ -3453,6 +3496,121 @@ function CandlestickView({ symbol, stockName }: { symbol: string; stockName: str
           <h3>运行一次K线形态口诀分析</h3>
           <p>系统会识别锤子线、吞没、早晨之星、红三兵、缺口等K线组合，并复用W底、头肩、三角形、旗形、箱体等经典形态，给出六因子评分与仓位建议。</p>
           <div className="empty-backtest-tags"><span>单/双/三根K线</span><span>经典形态口诀</span><span>六因子评分</span><span>ATR 仓位</span></div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function StockAgentView({ symbol, stockName }: { symbol: string; stockName: string | null }) {
+  const [question, setQuestion] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState<StockAgentStatus | null>(null)
+  const [result, setResult] = useState<StockAgentResult | null>(() => loadLongTermResult(stockAgentStorageKey, isStockAgentResult))
+  const visibleResult = result && result.symbol === symbol ? result : null
+
+  useEffect(() => {
+    let active = true
+    request<StockAgentStatus>('/api/stock-agent/status')
+      .then((data) => {
+        if (active) setStatus(data)
+      })
+      .catch(() => {
+        if (active) setStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function runAnalysis() {
+    if (!symbol) {
+      setError('请先在右上角选择要分析的股票')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const data = await request<StockAgentResult>('/api/stock-agent/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ symbol, question: question.trim() || null, provider: 'glm' }),
+      })
+      setResult(data)
+      saveLongTermResult(stockAgentStorageKey, symbol, data)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI 分析失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <section className="panel agent-controls">
+        <div className="agent-controls-head">
+          <div className="backtest-control-copy">
+            <span className="toolbar-icon violet-bg"><Icon name="ai" /></span>
+            <div>
+              <h3>AI 个股分析</h3>
+              <p>{symbol ? `${symbol} ${stockName ?? ''} · 仅使用系统本地已同步数据与策略结果` : '请先在右上角选择标的'}</p>
+            </div>
+          </div>
+          <div className="agent-controls-actions">
+            <span className="agent-chip ready">模型 智谱 GLM{status ? ` · ${status.glm.model}` : ''}</span>
+            <button className="button button-primary" onClick={() => void runAnalysis()} disabled={busy || !symbol}>
+              <Icon name="ai" />{busy ? '分析中…' : '开始分析'}
+            </button>
+          </div>
+        </div>
+        <label className="agent-question">分析问题（可选）
+          <textarea
+            rows={2}
+            maxLength={1000}
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="例如：当前是否适合加仓？主要风险是什么？"
+          />
+        </label>
+        <div className="agent-meta">
+          <span className="agent-chip">标的 {symbol || '未选择'}{stockName ? ` · ${stockName}` : ''}</span>
+          {status && <span className={`agent-chip ${status.glm.configured ? 'ready' : 'muted'}`}>智谱 GLM {status.glm.configured ? '已配置' : '未配置密钥'}</span>}
+          <span className="agent-chip muted">价格：元 · 成交量：手 · 比例：%</span>
+        </div>
+      </section>
+
+      {error && <div className="notice notice-error" role="alert"><strong>分析未完成</strong><span>{error}</span><button onClick={() => setError('')} aria-label="关闭错误">×</button></div>}
+
+      {visibleResult && (
+        <>
+          <section className="backtest-summary">
+            <BacktestStat label="分析标的" value={visibleResult.name ?? visibleResult.symbol} detail={`数据截止 ${visibleResult.as_of_date}`} tone="neutral" />
+            <BacktestStat label="模型来源" value={visibleResult.provider_label} detail={visibleResult.model} tone="neutral" />
+            <BacktestStat label="数据提示" value={`${visibleResult.warnings.length} 条`} detail={visibleResult.warnings[0] ?? '所有策略结果均可用'} tone={visibleResult.warnings.length ? 'negative' : 'positive'} />
+          </section>
+
+          <section className="panel agent-panel">
+            <div className="panel-heading">
+              <div>
+                <h3>分析结论</h3>
+                <p>由大模型基于下方数据快照生成，仅供研究参考，不构成投资建议。</p>
+              </div>
+            </div>
+            <div className="agent-answer">{visibleResult.content}</div>
+          </section>
+
+          <details className="panel agent-context">
+            <summary>查看发送给模型的数据快照</summary>
+            <pre>{visibleResult.context_markdown}</pre>
+          </details>
+        </>
+      )}
+
+      {!visibleResult && (
+        <div className="empty-backtest">
+          <div className="empty-chart"><Icon name="ai" /></div>
+          <h3>运行一次 AI 个股分析</h3>
+          <p>系统会把本地日线、六因子评分、中长期趋势与K线形态整理成带单位的数据快照，再交给智谱 GLM-4-Flash（免费）归纳。</p>
         </div>
       )}
     </>

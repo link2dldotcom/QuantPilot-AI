@@ -1,0 +1,178 @@
+import numpy as np
+import pandas as pd
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app import llm_client, stock_agent
+from app.db import Base
+from app.models import DailyBar, Stock
+from app.stock_agent import (
+    analyze_stock_with_llm,
+    build_stock_context,
+    format_context_markdown,
+)
+
+
+def _make_bars(count: int = 420, seed: int = 7) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2022-01-03", periods=count)
+    trend = np.linspace(10.0, 16.0, count)
+    wave = np.sin(np.linspace(0, 6 * np.pi, count)) * 0.8
+    close = trend + wave + rng.normal(0, 0.05, count)
+    open_price = close + rng.normal(0, 0.1, count)
+    high = np.maximum(open_price, close) + np.abs(rng.normal(0, 0.12, count))
+    low = np.minimum(open_price, close) - np.abs(rng.normal(0, 0.12, count))
+    volume = rng.integers(50_000, 200_000, count).astype(float)
+    return pd.DataFrame(
+        {
+            "trade_date": dates,
+            "open": open_price,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "amount": volume * close * 100,
+            "turnover_rate": rng.uniform(0.5, 3.0, count),
+            "pct_change": pd.Series(close).pct_change().fillna(0) * 100,
+        }
+    )
+
+
+@pytest.fixture()
+def db_session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    session.add(
+        Stock(
+            symbol="600000",
+            name="浦发银行",
+            group="watchlist",
+            quantity=1000,
+            cost_price=12.5,
+        )
+    )
+    frame = _make_bars()
+    for item in frame.to_dict("records"):
+        session.add(
+            DailyBar(
+                symbol="600000",
+                trade_date=item["trade_date"].date(),
+                open=float(item["open"]),
+                high=float(item["high"]),
+                low=float(item["low"]),
+                close=float(item["close"]),
+                volume=float(item["volume"]),
+                amount=float(item["amount"]),
+                turnover_rate=float(item["turnover_rate"]),
+                pct_change=float(item["pct_change"]),
+            )
+        )
+    session.commit()
+    yield session
+    session.close()
+
+
+def test_build_stock_context_includes_strategy_results(db_session):
+    context = build_stock_context(db_session, "600000")
+
+    assert context["name"] == "浦发银行"
+    assert context["group"] == "watchlist"
+    assert context["bar_count"] == 420
+    assert context["latest"]["close"] is not None
+    assert context["score"] is not None
+    assert context["long_term"] is not None
+    assert context["candlestick"] is not None
+    assert set(context["strategy_advice"]) == {"oversold_rebound", "boll_kdj_rsi"}
+    for advice in context["strategy_advice"].values():
+        assert advice["signal_date"]
+        assert advice["action"] in {"buy", "sell", "reduce", "wait", "hold"}
+        assert advice["checks"]
+    assert context["warnings"] == []
+    assert len(context["recent_bars"]) == 10
+
+
+def test_format_context_markdown_declares_units(db_session):
+    context = build_stock_context(db_session, "600000")
+    markdown = format_context_markdown(context)
+
+    assert "价格与成本：元" in markdown
+    assert "成交量：手（1手=100股）" in markdown
+    assert "## 六因子评分" in markdown
+    assert "## 中长期趋势" in markdown
+    assert "## K线形态与口诀" in markdown
+    assert "## 量价共振超跌反弹策略" in markdown
+    assert "## 布林KDJ RSI共振策略" in markdown
+    assert "条件检查" in markdown
+    assert "600000" in markdown
+
+
+def test_analyze_stock_with_llm_sends_context(monkeypatch, db_session):
+    captured: dict = {}
+
+    def fake_chat(messages, *, provider=None, temperature=0.3):
+        captured["messages"] = messages
+        captured["provider"] = provider
+        return {
+            "provider": "glm",
+            "provider_label": "智谱 GLM-4-Flash",
+            "model": "glm-4-flash",
+            "content": "结论摘要：测试回复",
+        }
+
+    monkeypatch.setattr(stock_agent, "chat", fake_chat)
+
+    result = analyze_stock_with_llm(
+        db_session,
+        "600000",
+        question="当前是否适合加仓？",
+        provider="glm",
+    )
+
+    assert result["provider"] == "glm"
+    assert result["name"] == "浦发银行"
+    assert result["symbol"] == "600000"
+    assert "个股数据快照" in result["context_markdown"]
+    assert captured["provider"] == "glm"
+    assert captured["messages"][0]["role"] == "system"
+    assert "不得编造" in captured["messages"][0]["content"]
+    assert "当前是否适合加仓？" in captured["messages"][1]["content"]
+    assert "成交量：手" in captured["messages"][1]["content"]
+    assert "量价共振超跌反弹策略" in captured["messages"][1]["content"]
+    assert "布林KDJ RSI共振策略" in captured["messages"][1]["content"]
+
+
+def test_chat_always_uses_glm(monkeypatch):
+    monkeypatch.setattr(
+        llm_client,
+        "_chat_glm",
+        lambda messages, temperature: {
+            "provider": "glm",
+            "provider_label": "智谱 GLM-4-Flash",
+            "model": "glm-4-flash",
+            "content": "GLM 回复",
+        },
+    )
+
+    for provider in ("auto", "glm", "ollama"):
+        result = llm_client.chat(
+            [{"role": "user", "content": "hi"}], provider=provider
+        )
+        assert result["provider"] == "glm"
+        assert result["content"] == "GLM 回复"
+
+
+def test_chat_wraps_glm_failure(monkeypatch):
+    monkeypatch.setattr(
+        llm_client,
+        "_chat_glm",
+        lambda messages, temperature: (_ for _ in ()).throw(
+            RuntimeError("invalid_api_key")
+        ),
+    )
+
+    with pytest.raises(llm_client.LLMUnavailableError) as excinfo:
+        llm_client.chat([{"role": "user", "content": "hi"}], provider="glm")
+
+    assert "智谱 GLM" in str(excinfo.value)

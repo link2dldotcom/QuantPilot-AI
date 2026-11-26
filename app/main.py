@@ -20,6 +20,7 @@ from app.schemas import (
 from app.backtest import ENTRY_SCORE, EXIT_SCORE
 from app.long_term_router import router as long_term_router
 from app.candlestick_router import router as candlestick_router
+from app.agent_router import router as stock_agent_router
 from app.exports import (
     create_backtest_filename,
     create_backtest_workbook,
@@ -45,6 +46,7 @@ from app.services import (
 app = FastAPI(title=settings.app_name, version="1.0.0", description="Personal A-share quantitative research API")
 app.include_router(long_term_router)
 app.include_router(candlestick_router)
+app.include_router(stock_agent_router)
 
 
 @app.on_event("startup")
