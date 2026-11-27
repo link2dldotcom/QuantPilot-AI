@@ -481,6 +481,13 @@
 .lt-chart-neckline-label { font-size: 12px; }
 .lt-chart-neckline-label.bullish { fill: #78d3b8; }
 .lt-chart-neckline-label.bearish { fill: #e49399; }
+.lt-pattern-shape { fill: none; stroke-width: 1.1; stroke-dasharray: 2 3; opacity: .78; vector-effect: non-scaling-stroke; }
+.lt-pattern-shape.bullish { stroke: #58c8aa; }
+.lt-pattern-shape.bearish { stroke: #de7a81; }
+.lt-pattern-label { font-size: 11px; paint-order: stroke; stroke: #0b1119; stroke-width: 3px; }
+.lt-pattern-label.bullish { fill: #8fe0c7; }
+.lt-pattern-label.bearish { fill: #e8a2a7; }
+.chart-legend .legend-pattern { background: transparent; border: 1px dashed #58c8aa; }
 .lt-pivot-high { fill: rgba(224, 113, 113, .85); }
 .lt-pivot-low { fill: rgba(81, 184, 155, .85); }
 .lt-chart-last { fill: #eaf7f3; stroke: #58c8aa; stroke-width: 1.4; }

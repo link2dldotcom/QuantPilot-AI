@@ -309,6 +309,37 @@ def _between(
     ]
 
 
+def _pivot_point(pivot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "trade_date": pivot["pivot_date"],
+        "price": round(float(pivot["price"]), 3),
+    }
+
+
+def _bar_point(data: pd.DataFrame, index: int) -> dict[str, Any]:
+    row = data.iloc[index]
+    return {
+        "trade_date": pd.Timestamp(row["trade_date"]),
+        "price": round(float(row["close"]), 3),
+    }
+
+
+def _sample_bar_points(
+    data: pd.DataFrame, start: int, end: int, count: int = 10
+) -> list[dict[str, Any]]:
+    """Sample closes between two bar indices so the UI can sketch a curve."""
+    start = max(0, min(start, len(data) - 1))
+    end = max(start, min(end, len(data) - 1))
+    span = end - start
+    if span == 0:
+        return [_bar_point(data, start)]
+    step = max(1, span // max(1, count - 1))
+    indices = list(range(start, end, step))
+    if indices[-1] != end:
+        indices.append(end)
+    return [_bar_point(data, index) for index in indices]
+
+
 def _detect_w_bottom(
     pivots: list[dict[str, Any]], close: float, tolerance: float = 0.06
 ) -> dict[str, Any] | None:
@@ -332,6 +363,14 @@ def _detect_w_bottom(
         "active": close > neckline["price"],
         "neckline": round(neckline["price"], 3),
         "detail": f"双底 {first['price']:.2f} / {second['price']:.2f}，颈线 {neckline['price']:.2f}",
+        "points": sorted(
+            [
+                _pivot_point(first),
+                _pivot_point(neckline),
+                _pivot_point(second),
+            ],
+            key=lambda item: item["trade_date"],
+        ),
     }
 
 
@@ -360,6 +399,13 @@ def _detect_head_shoulders_bottom(
         "active": close > neckline,
         "neckline": round(neckline, 3),
         "detail": f"左肩 {left['price']:.2f} / 头 {head['price']:.2f} / 右肩 {right['price']:.2f}",
+        "points": [
+            _pivot_point(left),
+            _pivot_point(left_high),
+            _pivot_point(head),
+            _pivot_point(right_high),
+            _pivot_point(right),
+        ],
     }
 
 
@@ -386,6 +432,14 @@ def _detect_m_top(
         "active": close < neckline["price"],
         "neckline": round(neckline["price"], 3),
         "detail": f"双顶 {first['price']:.2f} / {second['price']:.2f}，颈线 {neckline['price']:.2f}",
+        "points": sorted(
+            [
+                _pivot_point(first),
+                _pivot_point(neckline),
+                _pivot_point(second),
+            ],
+            key=lambda item: item["trade_date"],
+        ),
     }
 
 
@@ -414,6 +468,13 @@ def _detect_head_shoulders_top(
         "active": close < neckline,
         "neckline": round(neckline, 3),
         "detail": f"左肩 {left['price']:.2f} / 头 {head['price']:.2f} / 右肩 {right['price']:.2f}",
+        "points": [
+            _pivot_point(left),
+            _pivot_point(left_low),
+            _pivot_point(head),
+            _pivot_point(right_low),
+            _pivot_point(right),
+        ],
     }
 
 
@@ -451,6 +512,15 @@ def _detect_wedges(pivots: list[dict[str, Any]], close: float) -> list[dict[str,
                 "active": close > high_second["price"],
                 "neckline": round(high_second["price"], 3),
                 "detail": f"高点 {high_first['price']:.2f}→{high_second['price']:.2f}，低点 {low_first['price']:.2f}→{low_second['price']:.2f}",
+                "points": sorted(
+                    [
+                        _pivot_point(high_first),
+                        _pivot_point(low_first),
+                        _pivot_point(low_second),
+                        _pivot_point(high_second),
+                    ],
+                    key=lambda item: item["trade_date"],
+                ),
             }
         )
     if (
@@ -466,6 +536,15 @@ def _detect_wedges(pivots: list[dict[str, Any]], close: float) -> list[dict[str,
                 "active": close < low_second["price"],
                 "neckline": round(low_second["price"], 3),
                 "detail": f"高点 {high_first['price']:.2f}→{high_second['price']:.2f}，低点 {low_first['price']:.2f}→{low_second['price']:.2f}",
+                "points": sorted(
+                    [
+                        _pivot_point(high_first),
+                        _pivot_point(low_first),
+                        _pivot_point(low_second),
+                        _pivot_point(high_second),
+                    ],
+                    key=lambda item: item["trade_date"],
+                ),
             }
         )
     return patterns
@@ -500,6 +579,7 @@ def _detect_rounding_bottom(data: pd.DataFrame, min_bars: int = 60) -> dict[str,
         "active": close > neckline,
         "neckline": round(neckline, 3),
         "detail": f"{size} 根K线圆弧底，底部 {low:.2f}，右端回升 {(close / low - 1) * 100:.1f}%",
+        "points": _sample_bar_points(data, len(data) - size, len(data) - 1, 12),
     }
 
 
@@ -539,6 +619,7 @@ def _detect_cup_and_handle(data: pd.DataFrame, min_bars: int = 40) -> dict[str, 
         "active": close > right_rim,
         "neckline": round(right_rim, 3),
         "detail": f"杯深 {(rim - cup_low) / rim * 100:.1f}%，柄部回撤 {pullback * 100:.1f}%",
+        "points": _sample_bar_points(data, 0, len(data) - 1, 12),
     }
 
 
@@ -571,6 +652,15 @@ def _detect_triangle(
             "active": close > upper,
             "neckline": round(upper, 3),
             "detail": f"上沿 {upper:.2f} 走平，低点 {low_first['price']:.2f}→{low_second['price']:.2f} 抬高",
+            "points": sorted(
+                [
+                    _pivot_point(high_first),
+                    _pivot_point(low_first),
+                    _pivot_point(low_second),
+                    _pivot_point(high_second),
+                ],
+                key=lambda item: item["trade_date"],
+            ),
         }
     if flat_low and falling_highs:
         lower = min(low_first["price"], low_second["price"])
@@ -581,6 +671,15 @@ def _detect_triangle(
             "active": close < lower,
             "neckline": round(lower, 3),
             "detail": f"下沿 {lower:.2f} 走平，高点 {high_first['price']:.2f}→{high_second['price']:.2f} 下移",
+            "points": sorted(
+                [
+                    _pivot_point(high_first),
+                    _pivot_point(low_first),
+                    _pivot_point(low_second),
+                    _pivot_point(high_second),
+                ],
+                key=lambda item: item["trade_date"],
+            ),
         }
     if falling_highs and rising_lows:
         upper = high_second["price"]
@@ -593,6 +692,15 @@ def _detect_triangle(
             "active": close > upper or close < lower,
             "neckline": round(upper, 3),
             "detail": f"高点 {high_first['price']:.2f}→{high_second['price']:.2f} 下移，低点 {low_first['price']:.2f}→{low_second['price']:.2f} 抬高",
+            "points": sorted(
+                [
+                    _pivot_point(high_first),
+                    _pivot_point(low_first),
+                    _pivot_point(low_second),
+                    _pivot_point(high_second),
+                ],
+                key=lambda item: item["trade_date"],
+            ),
         }
     return None
 
@@ -634,6 +742,11 @@ def _detect_flag(data: pd.DataFrame, min_bars: int = 40) -> dict[str, Any] | Non
             "active": close > flag_high,
             "neckline": round(flag_high, 3),
             "detail": f"上升旗杆 +{pole_return * 100:.1f}%，旗面回撤 {(pole_end - flag_low) / pole_height * 100:.1f}%",
+            "points": [
+                _bar_point(data, size - flag_len - pole_len - 1),
+                _bar_point(data, size - flag_len - 1),
+                _bar_point(data, size - 1),
+            ],
         }
     if flag_high > pole_start + 0.4 * pole_height:
         return None
@@ -644,6 +757,11 @@ def _detect_flag(data: pd.DataFrame, min_bars: int = 40) -> dict[str, Any] | Non
         "active": close < flag_low,
         "neckline": round(flag_low, 3),
         "detail": f"下降旗杆 {pole_return * 100:.1f}%，旗面反弹 {(flag_high - pole_end) / abs(pole_height) * 100:.1f}%",
+        "points": [
+            _bar_point(data, size - flag_len - pole_len - 1),
+            _bar_point(data, size - flag_len - 1),
+            _bar_point(data, size - 1),
+        ],
     }
 
 
@@ -690,6 +808,13 @@ def _detect_box(
         "active": active,
         "neckline": round(upper if direction == "bullish" else lower, 3),
         "detail": f"箱体 {lower:.2f}-{upper:.2f}，振幅 {(upper - lower) / lower * 100:.1f}%",
+        "points": [
+            {"trade_date": pd.Timestamp(data["trade_date"].iloc[start]), "price": round(upper, 3)},
+            {"trade_date": pd.Timestamp(data["trade_date"].iloc[-1]), "price": round(upper, 3)},
+            {"trade_date": pd.Timestamp(data["trade_date"].iloc[-1]), "price": round(lower, 3)},
+            {"trade_date": pd.Timestamp(data["trade_date"].iloc[start]), "price": round(lower, 3)},
+            {"trade_date": pd.Timestamp(data["trade_date"].iloc[start]), "price": round(upper, 3)},
+        ],
     }
 
 
@@ -1219,6 +1344,13 @@ def _serialise_pattern(pattern: dict[str, Any]) -> dict[str, Any]:
         "active": bool(pattern["active"]),
         "neckline": pattern["neckline"],
         "detail": pattern["detail"],
+        "points": [
+            {
+                "trade_date": pd.Timestamp(point["trade_date"]).date().isoformat(),
+                "price": round(float(point["price"]), 3),
+            }
+            for point in pattern.get("points") or []
+        ],
     }
 
 

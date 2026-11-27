@@ -89,6 +89,10 @@ def test_w_bottom_and_head_shoulders_bottom_detection():
     assert w_bottom is not None
     assert w_bottom["name"] == "W底"
     assert w_bottom["active"] is True
+    assert len(w_bottom["points"]) == 3
+    assert [point["trade_date"] for point in w_bottom["points"]] == sorted(
+        point["trade_date"] for point in w_bottom["points"]
+    )
 
     hs_pivots = [
         _pivot("low", 10.0, 0),
@@ -100,6 +104,7 @@ def test_w_bottom_and_head_shoulders_bottom_detection():
     hs_bottom = _detect_head_shoulders_bottom(hs_pivots, close=12.5)
     assert hs_bottom is not None
     assert hs_bottom["name"] == "头肩底"
+    assert len(hs_bottom["points"]) == 5
 
     patterns = detect_patterns(
         add_long_term_indicators(_make_bars()), w_pivots
@@ -177,12 +182,14 @@ def test_rounding_bottom_cup_handle_flag_and_box():
     rounding = _detect_rounding_bottom(rounding_data)
     assert rounding is not None and rounding["name"] == "圆弧底"
     assert rounding["active"] is True
+    assert len(rounding["points"]) >= 5
 
     cup = 12 - 2 * np.sin(np.pi * np.linspace(0, 1, 72))
     handle = np.array([11.9, 11.7, 11.5, 11.4, 11.3, 11.4, 11.7, 12.3])
     cup_handle = _detect_cup_and_handle(_frame_from_closes(np.concatenate([cup, handle])))
     assert cup_handle is not None and cup_handle["name"] == "杯柄"
     assert cup_handle["active"] is True
+    assert len(cup_handle["points"]) >= 5
 
     flag_closes = np.array(
         [10.0] * 35 + [10.5, 11.0, 11.5, 12.0, 12.6, 12.5, 12.4, 12.45, 12.4, 12.9]
@@ -190,6 +197,7 @@ def test_rounding_bottom_cup_handle_flag_and_box():
     flag = _detect_flag(_frame_from_closes(flag_closes))
     assert flag is not None and flag["name"] == "旗形"
     assert flag["direction"] == "bullish" and flag["active"] is True
+    assert len(flag["points"]) == 3
 
     box_data = _frame_from_closes([10.5] * 39 + [11.5])
     box_pivots = [
@@ -203,6 +211,8 @@ def test_rounding_bottom_cup_handle_flag_and_box():
     box = _detect_box(box_data, box_pivots)
     assert box is not None and box["name"] == "箱体整理"
     assert box["active"] is True and box["direction"] == "bullish"
+    assert len(box["points"]) == 5
+    assert box["points"][0]["trade_date"] == box["points"][-1]["trade_date"]
 
     assert "圆弧底" in {pattern["name"] for pattern in detect_patterns(rounding_data, [])}
 
@@ -217,6 +227,7 @@ def test_triangle_variants():
     triangle = _detect_triangle(ascending, close=12.2)
     assert triangle is not None and triangle["name"] == "上升三角形"
     assert triangle["active"] is True
+    assert len(triangle["points"]) == 4
 
     descending = [
         _pivot("high", 12.0, 5),

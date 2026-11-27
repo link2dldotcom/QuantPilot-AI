@@ -81,6 +81,7 @@ type LongTermPattern = {
   active: boolean
   neckline: number
   detail: string
+  points?: { trade_date: string; price: number }[]
 }
 
 type LongTermSignal = {
@@ -2800,6 +2801,7 @@ function LongTermChartPanel({ analysis }: { analysis: LongTermAnalysis }) {
   const values = [
     ...points.map((point) => point.close),
     ...shownPatterns.map((pattern) => pattern.neckline),
+    ...shownPatterns.flatMap((pattern) => (pattern.points ?? []).map((point) => point.price)),
   ].filter((value) => Number.isFinite(value))
   const min = values.length ? Math.min(...values) : 0
   const max = values.length ? Math.max(...values) : 1
@@ -2823,11 +2825,39 @@ function LongTermChartPanel({ analysis }: { analysis: LongTermAnalysis }) {
     lastLabelY = neckline.labelY
   }
 
+  type PatternShape = {
+    key: string
+    name: string
+    direction: string
+    points: string
+    labelX: number
+    labelY: number
+  }
+  const patternShapes: PatternShape[] = []
+  for (const pattern of shownPatterns) {
+    const mapped = (pattern.points ?? [])
+      .map((point) => {
+        const index = indexByDate.get(point.trade_date)
+        if (index === undefined) return null
+        return { x: x(index), y: y(point.price) }
+      })
+      .filter((item): item is { x: number; y: number } => item !== null)
+    if (mapped.length < 2) continue
+    patternShapes.push({
+      key: `${pattern.name}-${pattern.confirmed_at}`,
+      name: pattern.name,
+      direction: pattern.direction,
+      points: mapped.map((item) => `${item.x},${item.y}`).join(' '),
+      labelX: mapped.reduce((sum, item) => sum + item.x, 0) / mapped.length,
+      labelY: mapped.reduce((sum, item) => sum + item.y, 0) / mapped.length - 6,
+    })
+  }
+
   const lastIndex = points.length - 1
 
   return (
     <section className="panel long-term-chart-panel">
-      <PanelHeading title="分析结论与走势草图" subtitle={`最近 ${points.length} 根日线 · 虚线为形态颈线/边界，三角标记为已确认 Pivot`} />
+      <PanelHeading title="分析结论与走势草图" subtitle={`最近 ${points.length} 根日线 · 虚线为形态颈线，折线为已识别形态轮廓，三角标记为已确认 Pivot`} />
       <div className="long-term-chart-summary">
         <div>
           <strong>{analysis.signal.title}</strong>
@@ -2871,6 +2901,14 @@ function LongTermChartPanel({ analysis }: { analysis: LongTermAnalysis }) {
                 </text>
               </g>
             ))}
+            {patternShapes.map((shape) => (
+              <g key={`shape-${shape.key}`}>
+                <polyline className={`lt-pattern-shape ${shape.direction}`} points={shape.points} />
+                <text className={`lt-pattern-label ${shape.direction}`} x={shape.labelX} y={shape.labelY} textAnchor="middle">
+                  {shape.name}
+                </text>
+              </g>
+            ))}
             {analysis.pivots.map((pivot) => {
               const index = indexByDate.get(pivot.pivot_date)
               if (index === undefined) return null
@@ -2889,6 +2927,7 @@ function LongTermChartPanel({ analysis }: { analysis: LongTermAnalysis }) {
             <span><i className="legend-close" />收盘价</span>
             <span><i className="legend-bullish" />看涨颈线</span>
             <span><i className="legend-bearish" />看跌颈线</span>
+            <span><i className="legend-pattern" />形态轮廓</span>
             <span><i className="legend-pivot" />已确认 Pivot</span>
           </div>
         </div>
