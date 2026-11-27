@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.candlestick_strategy import analyze_candlestick, backtest_candlestick
 from app.db import get_db
 from app.long_term_strategy import load_bars_from_csv
+from app.models import Stock
 from app.repository import load_bars
 
 router = APIRouter(prefix="/api/candlestick", tags=["candlestick"])
@@ -27,7 +28,7 @@ def analyze(
     if bars.empty:
         raise HTTPException(status_code=404, detail=f"{symbol} 暂无本地日线，请先同步行情")
     try:
-        return analyze_candlestick(
+        result = analyze_candlestick(
             bars,
             symbol=symbol,
             initial_capital=initial_capital,
@@ -37,6 +38,9 @@ def analyze(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    stock = db.get(Stock, symbol)
+    result["stock_name"] = stock.name if stock else None
+    return result
 
 
 @router.get("/backtest")

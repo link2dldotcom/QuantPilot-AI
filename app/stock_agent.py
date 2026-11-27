@@ -43,11 +43,14 @@ ACTION_LABELS = {
 SYSTEM_PROMPT = (
     "你是一名严谨的A股投资研究分析师。你只能依据用户提供的系统数据进行分析，"
     "不得编造行情、财务或资金数据；数据缺失时必须明确说明。"
-    "输出请包含四部分：1) 结论摘要（趋势、信号、风险）；2) 关键依据（引用具体数值与单位）；"
+    "输出请包含四部分：1) 结论摘要（趋势、信号、风险）；2) 关键依据；"
     "3) 多空情景与各自的触发条件；4) 风险提示。"
+    "“关键依据”必须先给出综合依据总结，覆盖六因子评分、中长期趋势、K线形态、量价关系及数据提示，"
+    "引用具体数值与单位；随后再包含两个子段落，分别以“量价共振超跌反弹策略条件检查：”和"
+    "“布林KDJ RSI共振策略条件检查：”开头，逐条列出每个条件及其【通过】/【未通过】/【未纳入】"
+    "状态与数值依据，不得省略、合并或改写条件名。"
     "所有数值必须带单位：价格用元，成交量用手（1手=100股），比例用%。"
-    "需同时参考系统中的“量价共振超跌反弹”和“布林KDJ RSI共振”策略条件检查结果，"
-    "逐项说明通过或未通过的关键条件，不要忽略未通过项。"
+    "回答使用纯文本排版，用“一、”“二、”或数字编号分层，不要使用 #、##、表格或代码块。"
     "不要给出确定性收益承诺，结尾注明“仅供研究参考，不构成投资建议”。"
 )
 
@@ -369,6 +372,35 @@ def format_context_markdown(context: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_required_checks(context: dict[str, Any]) -> str:
+    """Anchor the LLM output to the exact strategy checks and their status."""
+    sections = []
+    for key, label in (
+        ("oversold_rebound", "量价共振超跌反弹"),
+        ("boll_kdj_rsi", "布林KDJ RSI共振"),
+    ):
+        advice = (context.get("strategy_advice") or {}).get(key) or {}
+        checks = advice.get("checks") or []
+        if not checks:
+            continue
+        lines = [
+            f"【{label}策略条件检查】必须逐条输出以下 {len(checks)} 项，不得省略或合并："
+        ]
+        for check in checks:
+            passed = check.get("passed")
+            status = "未纳入" if passed is None else ("通过" if passed else "未通过")
+            lines.append(f"- {check.get('name', '')}：{status}")
+        sections.append("\n".join(lines))
+    if not sections:
+        return ""
+    return (
+        "\n\n输出要求：以下条件检查是“关键依据”的补充明细，不能替代对六因子评分、"
+        "中长期趋势、K线形态等综合依据的总结。请先在“关键依据”开头保留综合总结，"
+        "再完整包含以下子段落，逐条保留条件名与状态，并补充快照中的数值依据：\n"
+        + "\n\n".join(sections)
+    )
+
+
 def analyze_stock_with_llm(
     db: Session,
     symbol: str,
@@ -382,6 +414,7 @@ def analyze_stock_with_llm(
     user_message = (
         f"以下是系统内的股票数据：\n\n{context_markdown}\n\n"
         f"用户问题：{question.strip() if question and question.strip() else '请综合评估这只股票的当前状态，并给出观察要点与风险提示。'}"
+        f"{_format_required_checks(context)}"
     )
     result = chat(
         [

@@ -149,6 +149,7 @@ type CandlestickPattern = {
 type CandlestickAnalysis = {
   strategy: string
   symbol: string | null
+  stock_name?: string | null
   as_of_date: string
   bar_count: number
   indicators: Record<string, number | null>
@@ -844,6 +845,12 @@ const signalLabels: Record<string, string> = {
   avoid: '暂不考虑',
 }
 
+function describeResultSymbol(symbol: string | null, ...nameCandidates: (string | null | undefined)[]): string {
+  if (!symbol) return ''
+  const name = nameCandidates.find((candidate) => candidate)
+  return name ? `${name}（${symbol}）` : `结果标的 ${symbol}`
+}
+
 function formatNumber(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   return value.toLocaleString('zh-CN', { maximumFractionDigits: digits })
@@ -962,6 +969,10 @@ function App() {
   const [stockGroupFilter, setStockGroupFilter] = useState<'all' | 'holding' | 'watchlist'>('all')
 
   const selectedStock = stocks.find((stock) => stock.symbol === selectedSymbol)
+  const stockNameMap = useMemo(
+    () => Object.fromEntries(stocks.map((stock) => [stock.symbol, stock.name])) as Record<string, string | null>,
+    [stocks],
+  )
   const selectedScan = scanResults.find((result) => result.symbol === selectedSymbol)
   const recentReturn = selectedScan?.metrics?.return_5d
   const successfulScans = scanResults.filter((result) => result.status === 'ok')
@@ -1832,7 +1843,7 @@ function App() {
           )}
 
           {view === 'candlestick' && (
-            <CandlestickView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
+            <CandlestickView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} stockNames={stockNameMap} />
           )}
 
           {view === 'stock-agent' && (
@@ -3256,7 +3267,7 @@ function CandlestickChartPanel({ analysis }: { analysis: CandlestickAnalysis }) 
   )
 }
 
-function CandlestickView({ symbol, stockName }: { symbol: string; stockName: string | null }) {
+function CandlestickView({ symbol, stockName, stockNames }: { symbol: string; stockName: string | null; stockNames: Record<string, string | null> }) {
   const [capital, setCapital] = useState('100000')
   const [riskPct, setRiskPct] = useState('1')
   const [atrMultiple, setAtrMultiple] = useState('2')
@@ -3360,7 +3371,7 @@ function CandlestickView({ symbol, stockName }: { symbol: string; stockName: str
       {analysis && (
         <>
           <section className="backtest-summary">
-            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.symbol ? `结果标的 ${analysis.symbol} · ` : ''}${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
+            <BacktestStat label="综合评分" value={formatNumber(analysis.total_score, 1)} detail={`${analysis.symbol ? `${describeResultSymbol(analysis.symbol, analysis.stock_name, stockNames[analysis.symbol], analysis.symbol === symbol ? stockName : null)} · ` : ''}${analysis.bar_count} 根日线 · ${analysis.as_of_date}`} tone={analysis.total_score >= 70 ? 'positive' : analysis.total_score < 45 ? 'negative' : 'neutral'} />
             <BacktestStat label="操作信号" value={analysis.signal.title} detail={analysis.signal.detail} tone={signalTone} />
             <BacktestStat label="形态统计" value={`${bullishCount} 涨 / ${bearishCount} 跌`} detail={`共识别 ${analysis.patterns.length} 个形态`} tone={bullishCount > bearishCount ? 'positive' : bearishCount > bullishCount ? 'negative' : 'neutral'} />
             <BacktestStat label="建议仓位" value={`${formatNumber(analysis.position.suggested_quantity, 0)} 股`} detail={`${formatMoney(analysis.position.position_value)} · 占总资金 ${formatNumber(analysis.position.position_pct, 1)}%`} tone="neutral" />

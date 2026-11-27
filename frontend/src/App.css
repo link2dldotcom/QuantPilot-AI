@@ -312,7 +312,7 @@
 .agent-chip { padding: 3px 9px; border: 1px solid #2a3545; border-radius: 999px; color: #8b97aa; font-size: 9px; }
 .agent-chip.ready { border-color: rgba(81, 184, 155, .3); color: #7fd6bb; }
 .agent-chip.muted { color: #647287; }
-.agent-answer { padding: 14px 16px 18px; white-space: pre-wrap; line-height: 1.9; font-size: 11px; color: #dbe4ef; }
+.agent-answer { padding: 14px 16px 18px; white-space: pre-wrap; line-height: 1.9; font-size: 14px; color: #dbe4ef; }
 .agent-context summary { padding: 12px 16px; cursor: pointer; color: #8b97aa; font-size: 10px; }
 .agent-context pre { margin: 0; padding: 0 16px 16px; overflow-x: auto; color: #9fb0c4; font-size: 9.5px; line-height: 1.65; white-space: pre-wrap; }
 .backtest-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 13px 0; }
@@ -436,9 +436,9 @@
 
 .long-term-trends { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 15px; border-bottom: 1px solid #202938; }
 .long-term-trend { display: grid; gap: 4px; padding: 9px 10px; border: 1px solid #243040; border-radius: 8px; background: #0d141e; }
-.long-term-trend span { color: #6f7d91; font-size: 8.2px; }
+.long-term-trend span { color: #6f7d91; font-size: 12px; }
 .long-term-trend strong { color: #cbd4e1; font-size: 12.2px; }
-.long-term-trend small { color: #657387; font-size: 8.0px; line-height: 1.45; }
+.long-term-trend small { color: #657387; font-size: 12px; line-height: 1.45; }
 .long-term-trend.up { border-color: rgba(81, 184, 155, .3); }
 .long-term-trend.up strong { color: #72d4b8; }
 .long-term-trend.down { border-color: rgba(217, 134, 141, .3); }
@@ -447,16 +447,16 @@
 .long-term-patterns { display: grid; gap: 7px; padding: 12px 15px; border-bottom: 1px solid #202938; }
 .long-term-pattern { display: grid; gap: 4px; padding: 9px 10px; border: 1px solid #243040; border-radius: 8px; background: #0d141e; }
 .long-term-pattern > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.long-term-pattern strong { color: #d3dce8; font-size: 10.3px; }
-.long-term-pattern p { margin: 0; color: #8794a8; font-size: 8.6px; line-height: 1.5; }
-.long-term-pattern small { color: #657387; font-size: 8.0px; }
+.long-term-pattern strong { color: #d3dce8; font-size: 12.3px; }
+.long-term-pattern p { margin: 0; color: #8794a8; font-size: 12px; line-height: 1.5; }
+.long-term-pattern small { color: #657387; font-size: 12px; }
 .long-term-pattern.bullish { border-color: rgba(81, 184, 155, .26); }
 .long-term-pattern.bearish { border-color: rgba(224, 113, 113, .26); }
 .long-term-pattern.neutral { border-color: rgba(138, 151, 168, .22); }
-.candlestick-mnemonic { margin: 4px 0 2px; color: #c8b47a; font-size: 9.2px; }
-.long-term-tag { padding: 3px 6px; border: 1px solid #2a3545; border-radius: 5px; color: #8794a8; font-size: 8.0px; white-space: nowrap; }
+.candlestick-mnemonic { margin: 4px 0 2px; color: #c8b47a; font-size: 12px; }
+.long-term-tag { padding: 3px 6px; border: 1px solid #2a3545; border-radius: 5px; color: #8794a8; font-size: 12px; white-space: nowrap; }
 .long-term-tag.active { border-color: rgba(169, 154, 239, .4); background: rgba(123, 105, 187, .14); color: #c3b9fa; }
-.long-term-pivot-tag { display: inline-flex; padding: 3px 6px; border: 1px solid; border-radius: 5px; font-size: 8.0px; line-height: 1; white-space: nowrap; }
+.long-term-pivot-tag { display: inline-flex; padding: 3px 6px; border: 1px solid; border-radius: 5px; font-size: 12px; line-height: 1; white-space: nowrap; }
 .long-term-pivot-tag.high { border-color: rgba(224, 113, 113, .28); background: rgba(224, 113, 113, .1); color: #e09aa0; }
 .long-term-pivot-tag.low { border-color: rgba(81, 184, 155, .28); background: rgba(81, 184, 155, .1); color: #72d4b8; }
 
@@ -478,13 +478,13 @@
 .lt-chart-neckline { stroke-width: 1.2; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
 .lt-chart-neckline.bullish { stroke: #4fbf9f; }
 .lt-chart-neckline.bearish { stroke: #de7a81; }
-.lt-chart-neckline-label { font-size: 8.6px; }
+.lt-chart-neckline-label { font-size: 12px; }
 .lt-chart-neckline-label.bullish { fill: #78d3b8; }
 .lt-chart-neckline-label.bearish { fill: #e49399; }
 .lt-pivot-high { fill: rgba(224, 113, 113, .85); }
 .lt-pivot-low { fill: rgba(81, 184, 155, .85); }
 .lt-chart-last { fill: #eaf7f3; stroke: #58c8aa; stroke-width: 1.4; }
-.lt-axis-label { fill: #5d6b7f; font-size: 8.4px; }
+.lt-axis-label { fill: #5d6b7f; font-size: 12px; }
 .chart-legend .legend-bullish { background: #4fbf9f; }
 .chart-legend .legend-bearish { background: #de7a81; }
 .chart-legend .legend-pivot { width: 0; height: 0; border: 0; border-right: 4px solid transparent; border-bottom: 7px solid #d98a90; border-left: 4px solid transparent; border-radius: 0; background: transparent; }
@@ -498,7 +498,7 @@
 .candlestick-marker.bullish { fill: #5cc8ab; }
 .candlestick-marker.bearish { fill: #e07171; }
 .candlestick-marker.neutral { fill: #9aa8bb; }
-.candlestick-marker-label { fill: #8fa0b5; font-size: 8px; }
+.candlestick-marker-label { fill: #8fa0b5; font-size: 12px; }
 .candlestick-marker-label.bullish { fill: #78d3b8; }
 .candlestick-marker-label.bearish { fill: #e49399; }
 
