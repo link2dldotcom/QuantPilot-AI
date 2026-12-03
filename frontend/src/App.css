@@ -313,6 +313,10 @@
 .agent-chip.ready { border-color: rgba(81, 184, 155, .3); color: #7fd6bb; }
 .agent-chip.muted { color: #647287; }
 .agent-answer { padding: 14px 16px 18px; white-space: pre-wrap; line-height: 1.9; font-size: 14px; color: #dbe4ef; }
+.agent-status { font-size: 1.08em; font-weight: 700; }
+.agent-status.pass { color: #45d18a; }
+.agent-status.fail { color: #f07178; }
+.agent-status.muted { color: #9aa8ba; }
 .agent-context summary { padding: 12px 16px; cursor: pointer; color: #8b97aa; font-size: 10px; }
 .agent-context pre { margin: 0; padding: 0 16px 16px; overflow-x: auto; color: #9fb0c4; font-size: 9.5px; line-height: 1.65; white-space: pre-wrap; }
 .backtest-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin: 13px 0; }

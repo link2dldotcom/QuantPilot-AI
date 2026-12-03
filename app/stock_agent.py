@@ -389,7 +389,7 @@ def _format_required_checks(context: dict[str, Any]) -> str:
         for check in checks:
             passed = check.get("passed")
             status = "未纳入" if passed is None else ("通过" if passed else "未通过")
-            lines.append(f"- {check.get('name', '')}：{status}")
+            lines.append(f"- {check.get('name', '')}：【{status}】")
         sections.append("\n".join(lines))
     if not sections:
         return ""

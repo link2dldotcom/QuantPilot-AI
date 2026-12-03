@@ -143,7 +143,7 @@ def test_analyze_stock_with_llm_sends_context(monkeypatch, db_session):
     assert "布林KDJ RSI共振策略" in captured["messages"][1]["content"]
     assert "【量价共振超跌反弹策略条件检查】" in captured["messages"][1]["content"]
     assert "【布林KDJ RSI共振策略条件检查】" in captured["messages"][1]["content"]
-    assert "：通过" in captured["messages"][1]["content"] or "：未通过" in captured["messages"][1]["content"]
+    assert "：【通过】" in captured["messages"][1]["content"] or "：【未通过】" in captured["messages"][1]["content"]
 
 
 def test_chat_always_uses_glm(monkeypatch):

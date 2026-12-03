@@ -846,6 +846,35 @@ const signalLabels: Record<string, string> = {
   avoid: '暂不考虑',
 }
 
+const agentStatusPattern = /(【未通过】|【通过】|【未纳入】|(?<=：)(?:未通过|通过|未纳入)|(?<=:)(?:未通过|通过|未纳入))/g
+
+function renderAgentAnswer(content: string): ReactNode[] {
+  return content.split(agentStatusPattern).map((part, index) => {
+    if (part.includes('未通过')) {
+      return (
+        <span key={index} className="agent-status fail">
+          {part}
+        </span>
+      )
+    }
+    if (part.includes('通过')) {
+      return (
+        <span key={index} className="agent-status pass">
+          {part}
+        </span>
+      )
+    }
+    if (part.includes('未纳入')) {
+      return (
+        <span key={index} className="agent-status muted">
+          {part}
+        </span>
+      )
+    }
+    return part
+  })
+}
+
 function describeResultSymbol(symbol: string | null, ...nameCandidates: (string | null | undefined)[]): string {
   if (!symbol) return ''
   const name = nameCandidates.find((candidate) => candidate)
@@ -3628,7 +3657,7 @@ function StockAgentView({ symbol, stockName }: { symbol: string; stockName: stri
                 <p>由大模型基于下方数据快照生成，仅供研究参考，不构成投资建议。</p>
               </div>
             </div>
-            <div className="agent-answer">{visibleResult.content}</div>
+            <div className="agent-answer">{renderAgentAnswer(visibleResult.content)}</div>
           </section>
 
           <details className="panel agent-context">
