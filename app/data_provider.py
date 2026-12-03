@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
+from io import StringIO
 import math
 import re
 import threading
@@ -6,6 +7,8 @@ import time
 import baostock as bs
 import pandas as pd
 import akshare as ak
+import requests
+from bs4 import BeautifulSoup
 from app.config import settings
 try:
     import jqdatasdk as jq
@@ -1308,16 +1311,113 @@ def _parse_industry_flow_number(value) -> float | None:
         return None
 
 
+_THS_FLOW_HEADERS = {
+    "Accept": "text/html, */*; q=0.01",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "http://data.10jqka.com.cn/funds/hyzjl/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "X-Requested-With": "XMLHttpRequest",
+}
+_THS_FLOW_BOARDS = {"3d": 3, "5d": 5, "10d": 10, "20d": 20}
+
+
+def _fetch_ths_industry_flow_raw(period: str) -> pd.DataFrame:
+    """Request the Tonghuashun industry flow table directly.
+
+    akshare's helper occasionally receives an empty response and then fails on
+    ``r.text``; issuing the request ourselves keeps this module usable.
+    """
+    board = _THS_FLOW_BOARDS.get(period)
+    if board:
+        template = (
+            "http://data.10jqka.com.cn/funds/hyzjl/board/{board}/"
+            "field/tradezdf/order/desc/page/{page}/ajax/1/free/1/"
+        )
+    else:
+        template = (
+            "http://data.10jqka.com.cn/funds/hyzjl/"
+            "field/tradezdf/order/desc/page/{page}/ajax/1/free/1/"
+        )
+
+    def request_page(page: int) -> str:
+        response = requests.get(
+            template.format(board=board, page=page),
+            headers=_THS_FLOW_HEADERS,
+            timeout=20,
+        )
+        response.raise_for_status()
+        return response.text
+
+    first_html = request_page(1)
+    soup = BeautifulSoup(first_html, "lxml")
+    page_info = soup.find("span", attrs={"class": "page_info"})
+    page_count = 1
+    if page_info is not None:
+        parts = page_info.get_text(strip=True).split("/")
+        if len(parts) == 2 and parts[1].isdigit():
+            page_count = max(1, int(parts[1]))
+    frames = [pd.read_html(StringIO(first_html))[0]]
+    for page in range(2, page_count + 1):
+        frames.append(pd.read_html(StringIO(request_page(page)))[0])
+    return pd.concat(frames, ignore_index=True)
+
+
+def _normalise_ths_flow_frame(raw: pd.DataFrame, period: str) -> pd.DataFrame:
+    """Map the raw Tonghuashun table to the columns the normalizer expects."""
+    if period == "1d":
+        data = raw.rename(
+            columns={
+                "涨跌幅": "行业-涨跌幅",
+                "流入资金(亿)": "流入资金",
+                "流出资金(亿)": "流出资金",
+                "净额(亿)": "净额",
+                "涨跌幅.1": "领涨股-涨跌幅",
+                "当前价(元)": "当前价",
+            }
+        )
+        for column in ("行业-涨跌幅", "领涨股-涨跌幅"):
+            if column in data:
+                data[column] = data[column].astype(str).str.replace("%", "", regex=False)
+        return data
+    data = raw.rename(
+        columns={
+            "流入资金(亿)": "流入资金",
+            "流出资金(亿)": "流出资金",
+            "净额(亿)": "净额",
+        }
+    )
+    if "阶段涨跌幅" in data:
+        data["阶段涨跌幅"] = data["阶段涨跌幅"].astype(str).str.replace("%", "", regex=False)
+    return data
+
+
 def fetch_industry_fund_flow(period: str) -> pd.DataFrame:
     """Fetch normalized Tonghuashun industry returns and fund flows."""
     if period not in INDUSTRY_FLOW_PERIODS:
         raise ValueError(f"Unsupported industry fund-flow period: {period}")
 
-    raw = ak.stock_fund_flow_industry_ths(
-        symbol=INDUSTRY_FLOW_PERIODS[period]
-    )
+    errors = []
+    raw = None
+    try:
+        raw = ak.stock_fund_flow_industry_ths(
+            symbol=INDUSTRY_FLOW_PERIODS[period]
+        )
+    except Exception as exc:
+        errors.append(f"akshare：{exc}")
     if raw is None or raw.empty:
-        raise ValueError(f"Tonghuashun returned no industry flow data for {period}")
+        try:
+            raw = _normalise_ths_flow_frame(
+                _fetch_ths_industry_flow_raw(period), period
+            )
+        except Exception as exc:
+            errors.append(f"直连同花顺：{exc}")
+    if raw is None or raw.empty:
+        raise ValueError(
+            "同花顺行业资金流不可用：" + ("；".join(errors) if errors else "返回空数据")
+        )
 
     change_column = "行业-涨跌幅" if period == "1d" else "阶段涨跌幅"
     required = {

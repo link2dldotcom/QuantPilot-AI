@@ -78,6 +78,41 @@ def test_fetch_industry_fund_flow_uses_period_columns_and_rejects_bad_period(
         data_provider.fetch_industry_fund_flow("2d")
 
 
+def test_fetch_industry_fund_flow_falls_back_to_direct_ths(monkeypatch):
+    def failing_akshare(symbol):
+        raise AttributeError("'NoneType' object has no attribute 'text'")
+
+    monkeypatch.setattr(
+        data_provider.ak, "stock_fund_flow_industry_ths", failing_akshare
+    )
+    monkeypatch.setattr(
+        data_provider,
+        "_fetch_ths_industry_flow_raw",
+        lambda period: pd.DataFrame(
+            {
+                "序号": [1, 2],
+                "行业": ["行业A", "行业B"],
+                "行业指数": [1234.5, 2345.6],
+                "涨跌幅": ["2.5%", "-1.0%"],
+                "流入资金(亿)": ["100.2", "20.0"],
+                "流出资金(亿)": ["80.1", "25.0"],
+                "净额(亿)": ["20.1", "-5.0"],
+                "公司家数": [50, 30],
+                "领涨股": ["000001", "600000"],
+                "涨跌幅.1": ["9.9%", "-2.0%"],
+                "当前价(元)": [10.0, 5.0],
+            }
+        ),
+    )
+
+    result = data_provider.fetch_industry_fund_flow("1d")
+
+    assert list(result["industry"]) == ["行业A", "行业B"]
+    assert result.iloc[0]["pct_change"] == 2.5
+    assert result.iloc[0]["net_inflow_yi"] == 20.1
+    assert result.iloc[1]["leading_stock_pct_change"] == -2.0
+
+
 def test_fetch_stock_name_reads_company_short_name(monkeypatch):
     monkeypatch.setattr(
         data_provider.ak,
