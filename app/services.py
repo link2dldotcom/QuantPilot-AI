@@ -326,6 +326,32 @@ def _industry_flow_signal(periods: dict) -> str:
     return "近期净流出"
 
 
+def _industry_startup_signal(periods: dict) -> dict:
+    """Flag industries whose move looks newly started.
+
+    Rule: today's gain ranks in the top 15, today's net inflow is positive,
+    and at least one of the 5-day / 20-day gains is still non-positive.
+    """
+    today = periods.get("1d") or {}
+    five = periods.get("5d") or {}
+    twenty = periods.get("20d") or {}
+    rank = today.get("rank")
+    pct_today = today.get("pct_change")
+    net_today = today.get("net_inflow_yi")
+    pct_five = five.get("pct_change")
+    pct_twenty = twenty.get("pct_change")
+    if None in (rank, pct_today, net_today, pct_five, pct_twenty):
+        return {"startup": False, "startup_detail": "数据不足"}
+    strong_today = rank <= 15 and pct_today > 0 and net_today > 0
+    prior_weak = pct_five <= 0 or pct_twenty <= 0
+    detail = (
+        f"今日 {pct_today:+.2f}%（第{int(rank)}名），"
+        f"主力净流入 {net_today:+.2f} 亿，"
+        f"5日 {pct_five:+.2f}% / 20日 {pct_twenty:+.2f}%"
+    )
+    return {"startup": strong_today and prior_weak, "startup_detail": detail}
+
+
 def industry_rotation_review():
     period_labels = {
         "1d": "即时",
@@ -393,6 +419,7 @@ def industry_rotation_review():
             industry["periods"]
         )
         industry["flow_signal"] = _industry_flow_signal(industry["periods"])
+        industry.update(_industry_startup_signal(industry["periods"]))
         results.append(industry)
 
     results.sort(

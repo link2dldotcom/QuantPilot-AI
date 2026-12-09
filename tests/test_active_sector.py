@@ -113,6 +113,38 @@ def test_fetch_industry_fund_flow_falls_back_to_direct_ths(monkeypatch):
     assert result.iloc[1]["leading_stock_pct_change"] == -2.0
 
 
+def test_industry_startup_signal_flags_new_rally():
+    periods = {
+        "1d": {"rank": 6, "pct_change": 2.4, "net_inflow_yi": 3.2},
+        "5d": {"pct_change": -1.2},
+        "20d": {"pct_change": 0.5},
+    }
+
+    info = services._industry_startup_signal(periods)
+
+    assert info["startup"] is True
+    assert "第6名" in info["startup_detail"]
+
+
+def test_industry_startup_signal_ignores_established_rally():
+    periods = {
+        "1d": {"rank": 6, "pct_change": 2.4, "net_inflow_yi": 3.2},
+        "5d": {"pct_change": 4.0},
+        "20d": {"pct_change": 8.0},
+    }
+
+    info = services._industry_startup_signal(periods)
+
+    assert info["startup"] is False
+
+
+def test_industry_startup_signal_marks_missing_data():
+    info = services._industry_startup_signal({"1d": {"rank": None}})
+
+    assert info["startup"] is False
+    assert info["startup_detail"] == "数据不足"
+
+
 def test_fetch_stock_name_reads_company_short_name(monkeypatch):
     monkeypatch.setattr(
         data_provider.ak,

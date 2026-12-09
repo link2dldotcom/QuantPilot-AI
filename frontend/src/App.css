@@ -358,6 +358,12 @@
 .rotation-filters label { display: inline-flex; align-items: center; gap: 6px; color: #8794a8; font-size: 9.2px; }
 .rotation-filters select { height: 30px; padding: 0 8px; border: 1px solid #2a3545; border-radius: 6px; outline: 0; background: #111a26; color: #c3b9fa; font: inherit; font-size: 9.2px; cursor: pointer; }
 .rotation-filters select:hover { border-color: rgba(169, 154, 239, .48); }
+.rotation-filters input[type="search"] { width: 150px; height: 30px; padding: 0 8px; border: 1px solid #2a3545; border-radius: 6px; outline: 0; background: #111a26; color: #dbe4ef; font: inherit; font-size: 9.2px; }
+.rotation-filters input[type="search"]:hover, .rotation-filters input[type="search"]:focus { border-color: rgba(169, 154, 239, .48); }
+.rotation-filters input[type="search"]::placeholder { color: #6f7c8f; }
+.rotation-startup-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: rgba(240, 185, 105, .16); color: #f0b969; font-size: 10px; font-weight: 600; vertical-align: middle; }
+.rotation-filters .rotation-startup-toggle { flex-direction: row; align-items: center; gap: 5px; height: 30px; }
+.rotation-filters .rotation-startup-toggle input { accent-color: #a99aef; }
 .stock-group-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .stock-group-tabs button { padding: 6px 10px; border: 1px solid #2a3545; border-radius: 6px; background: #111a26; color: #8794a8; font: inherit; font-size: 9.2px; cursor: pointer; }
 .stock-group-tabs button.selected { border-color: rgba(169, 154, 239, .48); background: rgba(123, 105, 187, .15); color: #c3b9fa; }

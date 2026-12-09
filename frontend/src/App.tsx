@@ -379,6 +379,8 @@ type IndustryRotation = {
   periods: Partial<Record<RotationPeriod, IndustryFlowMetrics>>
   rotation_signal: string
   flow_signal: string
+  startup?: boolean
+  startup_detail?: string
 }
 
 type IndustryRotationResult = {
@@ -1978,6 +1980,8 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
   const [sortDirection, setSortDirection] = useState<'desc' | 'asc'>('desc')
   const [flowFilter, setFlowFilter] = useState('all')
   const [rotationFilter, setRotationFilter] = useState('all')
+  const [keyword, setKeyword] = useState('')
+  const [startupOnly, setStartupOnly] = useState(false)
   const periodStatus = result?.period_status[period]
   const flowOptions = useMemo(() => {
     if (!result) return []
@@ -1991,10 +1995,13 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
   }, [result])
   const activeFlowFilter = flowFilter === 'all' || flowOptions.includes(flowFilter) ? flowFilter : 'all'
   const activeRotationFilter = rotationFilter === 'all' || rotationOptions.includes(rotationFilter) ? rotationFilter : 'all'
+  const normalizedKeyword = keyword.trim().toLowerCase()
   const rows = useMemo(() => {
     if (!result) return []
     const filtered = result.industries.filter((industry) => (
-      (activeFlowFilter === 'all' || industry.flow_signal === activeFlowFilter)
+      (!normalizedKeyword || industry.industry.toLowerCase().includes(normalizedKeyword))
+      && (!startupOnly || industry.startup)
+      && (activeFlowFilter === 'all' || industry.flow_signal === activeFlowFilter)
       && (activeRotationFilter === 'all' || industry.rotation_signal === activeRotationFilter)
     ))
     return [...filtered].sort((left, right) => {
@@ -2007,7 +2014,7 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
       const diff = sortDirection === 'desc' ? rightValue - leftValue : leftValue - rightValue
       return diff || left.industry.localeCompare(right.industry)
     })
-  }, [result, period, sortBy, sortDirection, activeFlowFilter, activeRotationFilter])
+  }, [result, period, sortBy, sortDirection, activeFlowFilter, activeRotationFilter, normalizedKeyword, startupOnly])
   function toggleSort(key: 'net_inflow_yi' | 'pct_change') {
     if (sortBy === key) {
       setSortDirection(sortDirection === 'desc' ? 'asc' : 'desc')
@@ -2040,6 +2047,16 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
       ))
       .slice(0, 5)
   }, [result])
+  const startupSectors = useMemo(() => {
+    if (!result) return []
+    return result.industries
+      .filter((industry) => industry.startup)
+      .sort((left, right) => (
+        (right.periods['1d']?.net_inflow_yi ?? 0)
+        - (left.periods['1d']?.net_inflow_yi ?? 0)
+      ))
+      .slice(0, 6)
+  }, [result])
 
   return (
     <>
@@ -2064,6 +2081,25 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
               暂不可用周期：{unavailablePeriods.map((option) => `${option.label}（${result.period_status[option.key].error}）`).join('；')}
             </div>
           )}
+
+          <section className="panel rotation-attention-panel">
+            <PanelHeading title="刚启动的板块" subtitle="今日涨幅排名前 15、主力净流入为正，且 5 日或 20 日涨幅仍未转正" />
+            <div className="rotation-attention-list">
+              {startupSectors.map((industry) => (
+                <article className="rotation-attention-card" key={`startup-${industry.industry}`}>
+                  <strong>{industry.industry}<span className="rotation-startup-badge">刚启动</span></strong>
+                  <span>{industry.startup_detail}</span>
+                  {industry.leading_stock && (
+                    <span>领涨股 {industry.leading_stock} {formatNumber(industry.leading_stock_pct_change)}%</span>
+                  )}
+                </article>
+              ))}
+              {startupSectors.length === 0 && (
+                <p className="rotation-attention-empty">当前没有符合刚启动条件的行业。</p>
+              )}
+            </div>
+            <div className="table-footnote">“刚启动”是今日强势与前期弱势的组合信号，用于发现刚开始转强的板块，不代表买入建议。</div>
+          </section>
 
           <section className="panel rotation-attention-panel">
             <PanelHeading title="值得关注的板块" subtitle="筛选近 3 日和 5 日涨幅、净流入均为正的行业，按 5 日净流入排序" />
@@ -2105,6 +2141,14 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                 ))}
               </div>
               <div className="rotation-filters">
+                <label>行业搜索
+                  <input
+                    type="search"
+                    value={keyword}
+                    placeholder="输入行业名称"
+                    onChange={(event) => setKeyword(event.target.value)}
+                  />
+                </label>
                 <label>资金状态
                   <select value={activeFlowFilter} onChange={(event) => setFlowFilter(event.target.value)}>
                     <option value="all">全部</option>
@@ -2116,6 +2160,10 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                     <option value="all">全部</option>
                     {rotationOptions.map((signal) => <option key={signal} value={signal}>{signal}</option>)}
                   </select>
+                </label>
+                <label className="rotation-startup-toggle">
+                  <input type="checkbox" checked={startupOnly} onChange={(event) => setStartupOnly(event.target.checked)} />
+                  仅看刚启动
                 </label>
               </div>
             </div>
@@ -2137,7 +2185,7 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                     return (
                       <tr key={industry.industry}>
                         <td className="date-cell">{index + 1}</td>
-                        <td><div className="stock-link"><strong>{industry.industry}</strong><span>成分 {formatNumber(industry.company_count, 0)}</span></div></td>
+                        <td><div className="stock-link"><strong>{industry.industry}{industry.startup && <span className="rotation-startup-badge">刚启动</span>}</strong><span>成分 {formatNumber(industry.company_count, 0)}</span></div></td>
                         <td className={changeTone}>{formatNumber(metrics?.pct_change)}%</td>
                         <td className={flowTone}>{formatNumber(metrics?.net_inflow_yi)} 亿</td>
                         <td><span className="rotation-flow-detail">+{formatNumber(metrics?.inflow_yi)} / -{formatNumber(metrics?.outflow_yi)} 亿</span></td>
@@ -2147,7 +2195,7 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                       </tr>
                     )
                   })}
-                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' ? '没有符合筛选条件的行业' : '当前周期没有可用行业数据'} detail={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' ? '试试调整资金状态或轮动状态筛选。' : (periodStatus?.error ?? '请刷新数据后重试。')} /></td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '没有符合筛选条件的行业' : '当前周期没有可用行业数据'} detail={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '试试调整行业搜索、刚启动、资金状态或轮动状态筛选。' : (periodStatus?.error ?? '请刷新数据后重试。')} /></td></tr>}
                 </tbody>
               </table>
             </div>
