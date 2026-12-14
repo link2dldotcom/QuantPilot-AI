@@ -1648,7 +1648,7 @@ function App() {
     'long-term': { eyebrow: '中长期研究', title: '中长期趋势策略', description: '结合月/周/日趋势、已确认 Pivot、经典形态与六因子评分，给出观察信号与仓位建议。' },
     candlestick: { eyebrow: '形态研究', title: 'K线形态口诀策略', description: '按单根、双根、三根K线组合与经典形态口诀识别信号，结合趋势、量能、动能与多周期共振评分。' },
     'right-side': { eyebrow: '右侧交易', title: '右侧突破后缩量回踩策略', description: '先确认放量上穿 MA20 的右侧突破，再跟踪 1~5 日缩量回踩与止跌K线，按 60% + 40% 分批建仓，配合硬止损、保本与跌破 MA20 趋势止盈。' },
-    'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '把本地行情、六因子评分、中长期与K线形态结果交给智谱 GLM-4-Flash（免费）归纳。' },
+    'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '把本地行情、六因子评分、中长期与K线形态结果，以及多周期共振交易（日线 + 60分钟）条件检查交给智谱 GLM-4-Flash（免费）归纳。' },
     'portfolio-diagnosis': { eyebrow: '持仓风控', title: '持仓股诊断', description: '汇总全部持仓的评分、趋势、形态与既存策略信号，可选生成 AI 组合解读。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
@@ -2520,8 +2520,18 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
   onSelectStock: (symbol: string) => void
 }) {
   const [actionFilter, setActionFilter] = useState('all')
-  const filteredStocks = (result?.stocks ?? []).filter((stock) =>
-    actionFilter === 'all' || stock.action === actionFilter,
+  const [basisFilter, setBasisFilter] = useState('all')
+  const stocks = result?.stocks ?? []
+  const basisOptions = Array.from(new Set(
+    stocks
+      .filter((stock) => stock.status === 'ok' && stock.title)
+      .map((stock) => stock.title as string),
+  ))
+  // 策略或筛选结果变化后，已选依据类别可能不存在，此时回退为全部
+  const activeBasisFilter = basisOptions.includes(basisFilter) ? basisFilter : 'all'
+  const filteredStocks = stocks.filter((stock) =>
+    (actionFilter === 'all' || stock.action === actionFilter)
+    && (activeBasisFilter === 'all' || stock.title === activeBasisFilter),
   )
 
   return (
@@ -2552,7 +2562,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
             <PanelHeading
               title="股票池策略信号"
               subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : result.strategy === 'right_side_pullback' ? '右侧突破缩量回踩（第二买点，60% + 40% 分批）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
-              action={<label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label>}
+              action={<div className="pool-filters"><label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label><label className="pool-filter">依据筛选<select value={activeBasisFilter} onChange={(event) => setBasisFilter(event.target.value)}><option value="all">全部依据</option>{basisOptions.map((basis) => <option key={basis} value={basis}>{basis}</option>)}</select></label></div>}
             />
             <div className="table-scroll">
               <table className="data-table strategy-pool-table">
@@ -2568,7 +2578,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
                       <td className="pool-reason">{stock.status === 'ok' ? <><strong>{stock.title}</strong><span>{stock.detail}</span></> : stock.message ?? '未能生成策略建议'}</td>
                     </tr>
                   ))}
-                  {filteredStocks.length === 0 && <tr><td colSpan={6}><EmptyState title={result.stocks.length === 0 ? '当前没有启用的管理股票' : '没有符合当前信号筛选的股票'} detail={result.stocks.length === 0 ? '请先在股票管理中添加股票。' : '可切换信号类型，或重新运行策略筛选。'} /></td></tr>}
+                  {filteredStocks.length === 0 && <tr><td colSpan={6}><EmptyState title={result.stocks.length === 0 ? '当前没有启用的管理股票' : '没有符合当前筛选的股票'} detail={result.stocks.length === 0 ? '请先在股票管理中添加股票。' : '可切换信号类型或依据类别，或重新运行策略筛选。'} /></td></tr>}
                 </tbody>
               </table>
             </div>
@@ -3669,7 +3679,7 @@ function StockAgentView({ symbol, stockName }: { symbol: string; stockName: stri
             <span className="toolbar-icon violet-bg"><Icon name="ai" /></span>
             <div>
               <h3>AI 个股分析</h3>
-              <p>{symbol ? `${symbol} ${stockName ?? ''} · 仅使用系统本地已同步数据与策略结果` : '请先在右上角选择标的'}</p>
+              <p>{symbol ? `${symbol} ${stockName ?? ''} · 本地日线与策略结果，60 分钟行情按需获取` : '请先在右上角选择标的'}</p>
             </div>
           </div>
           <div className="agent-controls-actions">
@@ -3726,7 +3736,7 @@ function StockAgentView({ symbol, stockName }: { symbol: string; stockName: stri
         <div className="empty-backtest">
           <div className="empty-chart"><Icon name="ai" /></div>
           <h3>运行一次 AI 个股分析</h3>
-          <p>系统会把本地日线、六因子评分、中长期趋势与K线形态整理成带单位的数据快照，再交给智谱 GLM-4-Flash（免费）归纳。</p>
+          <p>系统会把本地日线、六因子评分、中长期趋势与K线形态，以及多周期共振交易（日线 + 60分钟条件检查）整理成带单位的数据快照，再交给智谱 GLM-4-Flash（免费）归纳。</p>
         </div>
       )}
     </>

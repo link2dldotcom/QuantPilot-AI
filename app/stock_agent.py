@@ -45,9 +45,10 @@ SYSTEM_PROMPT = (
     "不得编造行情、财务或资金数据；数据缺失时必须明确说明。"
     "输出请包含四部分：1) 结论摘要（趋势、信号、风险）；2) 关键依据；"
     "3) 多空情景与各自的触发条件；4) 风险提示。"
-    "“关键依据”必须先给出综合依据总结，覆盖六因子评分、中长期趋势、K线形态、量价关系及数据提示，"
-    "引用具体数值与单位；随后再包含两个子段落，分别以“量价共振超跌反弹策略条件检查：”和"
-    "“布林KDJ RSI共振策略条件检查：”开头，逐条列出每个条件及其【通过】/【未通过】/【未纳入】"
+    "“关键依据”必须先给出综合依据总结，覆盖六因子评分、中长期趋势、K线形态、量价关系、"
+    "多周期共振交易及数据提示，引用具体数值与单位；随后再包含三个子段落，分别以"
+    "“量价共振超跌反弹策略条件检查：”“布林KDJ RSI共振策略条件检查：”和"
+    "“多周期共振交易策略条件检查：”开头，逐条列出每个条件及其【通过】/【未通过】/【未纳入】"
     "状态与数值依据，不得省略、合并或改写条件名。"
     "所有数值必须带单位：价格用元，成交量用手（1手=100股），比例用%。"
     "回答使用纯文本排版，用“一、”“二、”或数字编号分层，不要使用 #、##、表格或代码块。"
@@ -85,6 +86,16 @@ def _load_strategy_advice(
     advice = result.get("today_advice")
     if not advice:
         raise ValueError("策略未生成最新交易日操作参考")
+    return advice
+
+
+def _load_mtf_advice(db: Session, symbol: str) -> dict[str, Any]:
+    """多周期共振交易（日线 + 60 分钟）需要按需获取分钟行情。"""
+    from app.services import analyze_ashare_mtf_symbol
+
+    advice = analyze_ashare_mtf_symbol(db, symbol)
+    if not advice.get("checks"):
+        raise ValueError("策略未生成条件检查")
     return advice
 
 
@@ -169,6 +180,12 @@ def build_stock_context(db: Session, symbol: str) -> dict[str, Any]:
             strategy_advice[key] = _load_strategy_advice(db, symbol, key)
         except Exception as exc:
             warnings.append(f"{label}策略不可用：{exc}")
+
+    # 多周期共振交易依赖按需拉取的 60 分钟行情，获取失败时只记录数据提示。
+    try:
+        strategy_advice["ashare_mtf"] = _load_mtf_advice(db, symbol)
+    except Exception as exc:
+        warnings.append(f"多周期共振交易策略不可用：{exc}")
 
     return {
         "symbol": symbol,
@@ -351,6 +368,20 @@ def format_context_markdown(context: dict[str, Any]) -> str:
         "布林KDJ RSI共振策略（既存日线信号）",
         strategy_advice.get("boll_kdj_rsi"),
     )
+    _format_strategy_advice(
+        lines,
+        "多周期共振交易策略（日线 + 60分钟）",
+        strategy_advice.get("ashare_mtf"),
+    )
+    mtf_advice = strategy_advice.get("ashare_mtf")
+    if mtf_advice:
+        timeframes = mtf_advice.get("timeframes") or {}
+        lines.append(
+            f"- 样本范围：日线 {_fmt(timeframes.get('daily_bars'), 0, ' 根')}；"
+            f"60分钟 {_fmt(timeframes.get('hourly_bars'), 0, ' 根')}"
+        )
+        if mtf_advice.get("data_warning"):
+            lines.append(f"- 数据边界：{mtf_advice['data_warning']}")
 
     lines += [
         "",
@@ -378,6 +409,7 @@ def _format_required_checks(context: dict[str, Any]) -> str:
     for key, label in (
         ("oversold_rebound", "量价共振超跌反弹"),
         ("boll_kdj_rsi", "布林KDJ RSI共振"),
+        ("ashare_mtf", "多周期共振交易"),
     ):
         advice = (context.get("strategy_advice") or {}).get(key) or {}
         checks = advice.get("checks") or []

@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,6 +14,35 @@ from app.stock_agent import (
     build_stock_context,
     format_context_markdown,
 )
+
+MTF_ADVICE = {
+    "strategy": "ashare_mtf",
+    "signal_date": "2026-12-14",
+    "close": 15.8,
+    "action": "wait",
+    "title": "等待多周期条件",
+    "detail": "入场条件尚未全部满足；该结果仅为规则筛查。",
+    "checks": [
+        {"name": "日线多头排列", "passed": True, "description": "收盘高于EMA20/EMA60"},
+        {"name": "60M回调缩量", "passed": False, "description": "最近3根均量低于峰值50%"},
+        {"name": "板块热度", "passed": None, "description": "未接入板块排名"},
+    ],
+    "position_quantity": 1000,
+    "suggested_quantity": 0,
+    "execution": "信号为研究参考；A股T+1下买入后次日方可卖出",
+    "timeframes": {"daily_bars": 420, "hourly_bars": 120},
+    "data_warning": "板块热度、资金流及公告/ST风险未接入；请人工核验。",
+}
+
+
+@pytest.fixture(autouse=True)
+def stub_mtf_advice(monkeypatch):
+    """避免单元测试访问分钟行情网络接口。"""
+    monkeypatch.setattr(
+        stock_agent,
+        "_load_mtf_advice",
+        lambda db, symbol: copy.deepcopy(MTF_ADVICE),
+    )
 
 
 def _make_bars(count: int = 420, seed: int = 7) -> pd.DataFrame:
@@ -84,7 +115,11 @@ def test_build_stock_context_includes_strategy_results(db_session):
     assert context["score"] is not None
     assert context["long_term"] is not None
     assert context["candlestick"] is not None
-    assert set(context["strategy_advice"]) == {"oversold_rebound", "boll_kdj_rsi"}
+    assert set(context["strategy_advice"]) == {
+        "oversold_rebound",
+        "boll_kdj_rsi",
+        "ashare_mtf",
+    }
     for advice in context["strategy_advice"].values():
         assert advice["signal_date"]
         assert advice["action"] in {"buy", "sell", "reduce", "wait", "hold"}
@@ -104,6 +139,8 @@ def test_format_context_markdown_declares_units(db_session):
     assert "## K线形态与口诀" in markdown
     assert "## 量价共振超跌反弹策略" in markdown
     assert "## 布林KDJ RSI共振策略" in markdown
+    assert "## 多周期共振交易策略" in markdown
+    assert "60分钟" in markdown
     assert "条件检查" in markdown
     assert "600000" in markdown
 
@@ -141,9 +178,24 @@ def test_analyze_stock_with_llm_sends_context(monkeypatch, db_session):
     assert "成交量：手" in captured["messages"][1]["content"]
     assert "量价共振超跌反弹策略" in captured["messages"][1]["content"]
     assert "布林KDJ RSI共振策略" in captured["messages"][1]["content"]
+    assert "多周期共振交易策略" in captured["messages"][1]["content"]
     assert "【量价共振超跌反弹策略条件检查】" in captured["messages"][1]["content"]
     assert "【布林KDJ RSI共振策略条件检查】" in captured["messages"][1]["content"]
+    assert "【多周期共振交易策略条件检查】" in captured["messages"][1]["content"]
     assert "：【通过】" in captured["messages"][1]["content"] or "：【未通过】" in captured["messages"][1]["content"]
+
+
+def test_mtf_failure_records_warning(monkeypatch, db_session):
+    def boom(db, symbol):
+        raise RuntimeError("60分钟行情不可用")
+
+    monkeypatch.setattr(stock_agent, "_load_mtf_advice", boom)
+
+    context = build_stock_context(db_session, "600000")
+
+    assert "ashare_mtf" not in context["strategy_advice"]
+    assert any("多周期共振交易策略不可用" in warning for warning in context["warnings"])
+    assert "多周期共振交易策略不可用" in format_context_markdown(context)
 
 
 def test_chat_always_uses_glm(monkeypatch):

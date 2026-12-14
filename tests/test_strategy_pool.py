@@ -136,7 +136,10 @@ def test_right_side_strategy_pool_maps_plan_to_advice(monkeypatch):
         return {
             "as_of_date": "2026-12-14",
             "indicators": {"close": 21.05},
-            "state": {"stage": stage},
+            "state": {
+                "stage": stage,
+                "stage_label": "可补仓 40%" if stage == "add_ready" else "回踩+止跌K线，可建首笔 60%",
+            },
             "signal": {"title": "首笔 60% 建仓", "detail": "回踩到位并收出止跌K线。"},
             "plan": {"first_quantity": 900, "add_quantity": 500},
         }
@@ -151,6 +154,8 @@ def test_right_side_strategy_pool_maps_plan_to_advice(monkeypatch):
     first, add, unavailable = result["stocks"]
     assert first["suggested_quantity"] == 900
     assert "900 股（60%）" in first["detail"]
+    assert first["title"] == "回踩+止跌K线，可建首笔 60%"
+    assert add["title"] == "可补仓 40%"
     assert add["suggested_quantity"] == 500
     assert unavailable["status"] == "insufficient_data"
 

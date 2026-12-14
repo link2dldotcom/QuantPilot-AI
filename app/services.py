@@ -592,7 +592,8 @@ def _right_side_pool_advice(db, stock) -> dict:
         "trade_date": analysis["as_of_date"],
         "close": analysis["indicators"]["close"],
         "action": action,
-        "title": signal["title"],
+        # 用阶段标签作为依据类别，便于在股票池里按“等待突破 / 等待回踩 / 可建仓”等筛选
+        "title": analysis["state"].get("stage_label") or signal["title"],
         "detail": detail,
         "suggested_quantity": suggested_quantity,
         "score": None,

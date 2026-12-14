@@ -242,6 +242,7 @@
 .strategy-pool-controls select, .strategy-pool-controls input, .pool-filter select { height: 34px; min-width: 130px; box-sizing: border-box; padding: 0 9px; border: 1px solid #2a3545; border-radius: 6px; outline: 0; background: #0d141e; color: #dbe4ef; font: inherit; font-size: 10.3px; }
 .pool-thresholds input { width: 75px; min-width: 0; }
 .pool-filter { display: flex; align-items: center; gap: 8px; }
+.pool-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .pool-filter select { min-width: 90px; height: 30px; }
 .strategy-pool-table td { vertical-align: middle; }
 .strategy-pool-table .pool-close { display: block; margin-top: 4px; color: #6f7c91; font-size: 9.2px; }
