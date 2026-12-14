@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import './App.css'
 import { request } from './services/api'
 import { PortfolioDiagnosisView } from './features/portfolio-diagnosis/PortfolioDiagnosisView'
+import { RightSideView } from './features/right-side/RightSideView'
 
-type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'candlestick' | 'stock-agent' | 'portfolio-diagnosis' | 'stocks'
+type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'candlestick' | 'right-side' | 'stock-agent' | 'portfolio-diagnosis' | 'stocks'
 type DailyStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'long_term_trend' | 'candlestick_pattern'
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
@@ -1630,6 +1631,7 @@ function App() {
     { id: 'backtest', label: '历史回测', icon: 'chart' },
     { id: 'long-term', label: '中长期策略', icon: 'chart' },
     { id: 'candlestick', label: 'K线形态口诀', icon: 'scan' },
+    { id: 'right-side', label: '右侧交易', icon: 'chart' },
     { id: 'stock-agent', label: 'AI 个股分析', icon: 'ai' },
     { id: 'portfolio-diagnosis', label: '持仓诊断', icon: 'chart' },
     { id: 'stocks', label: '股票管理', icon: 'stocks' },
@@ -1645,6 +1647,7 @@ function App() {
     backtest: { eyebrow: '策略验证', title: '历史回测', description: '在已有日线数据上评估策略表现与逐笔交易。' },
     'long-term': { eyebrow: '中长期研究', title: '中长期趋势策略', description: '结合月/周/日趋势、已确认 Pivot、经典形态与六因子评分，给出观察信号与仓位建议。' },
     candlestick: { eyebrow: '形态研究', title: 'K线形态口诀策略', description: '按单根、双根、三根K线组合与经典形态口诀识别信号，结合趋势、量能、动能与多周期共振评分。' },
+    'right-side': { eyebrow: '右侧交易', title: '右侧突破后缩量回踩策略', description: '先确认放量上穿 MA20 的右侧突破，再跟踪 1~5 日缩量回踩与止跌K线，按 60% + 40% 分批建仓，配合硬止损、保本与跌破 MA20 趋势止盈。' },
     'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '把本地行情、六因子评分、中长期与K线形态结果交给智谱 GLM-4-Flash（免费）归纳。' },
     'portfolio-diagnosis': { eyebrow: '持仓风控', title: '持仓股诊断', description: '汇总全部持仓的评分、趋势、形态与既存策略信号，可选生成 AI 组合解读。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
@@ -1876,6 +1879,10 @@ function App() {
 
           {view === 'candlestick' && (
             <CandlestickView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} stockNames={stockNameMap} />
+          )}
+
+          {view === 'right-side' && (
+            <RightSideView symbol={selectedSymbol} stockName={selectedStock?.name ?? null} />
           )}
 
           {view === 'stock-agent' && (
