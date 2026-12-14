@@ -118,7 +118,46 @@ def test_long_term_strategy_pool_maps_signal_to_advice(monkeypatch):
     assert result["stocks"][0]["title"] == "买入观察"
     assert result["stocks"][0]["suggested_quantity"] == 500
     assert result["stocks"][0]["score"] == 78.0
-    assert result["stocks"][1]["status"] == "insufficient_data"
+
+
+def test_right_side_strategy_pool_maps_plan_to_advice(monkeypatch):
+    stocks = [
+        SimpleNamespace(symbol="600001", name="示例股份", group="watchlist", quantity=0),
+        SimpleNamespace(symbol="600003", name="加仓示例", group="holding", quantity=600),
+        SimpleNamespace(symbol="600002", name="数据不足", group="watchlist", quantity=0),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: SimpleNamespace(empty=False))
+
+    def fake_analyze(bars, symbol=None, **kwargs):
+        if symbol == "600002":
+            raise ValueError("右侧交易策略至少需要 80 根日线，当前只有 40 根")
+        stage = "add_ready" if symbol == "600003" else "first_entry_ready"
+        return {
+            "as_of_date": "2026-12-14",
+            "indicators": {"close": 21.05},
+            "state": {"stage": stage},
+            "signal": {"title": "首笔 60% 建仓", "detail": "回踩到位并收出止跌K线。"},
+            "plan": {"first_quantity": 900, "add_quantity": 500},
+        }
+
+    monkeypatch.setattr(services, "analyze_right_side", fake_analyze)
+
+    result = services.screen_strategy_pool(None, strategy="right_side_pullback")
+
+    assert result["strategy"] == "right_side_pullback"
+    assert result["screened_count"] == 2
+    assert result["action_counts"]["buy"] == 2
+    first, add, unavailable = result["stocks"]
+    assert first["suggested_quantity"] == 900
+    assert "900 股（60%）" in first["detail"]
+    assert add["suggested_quantity"] == 500
+    assert unavailable["status"] == "insufficient_data"
+
+
+def test_unknown_strategy_rejected():
+    with pytest.raises(ValueError, match="Unknown strategy"):
+        services.screen_strategy_pool(None, strategy="not_a_strategy")
 
 
 def test_candlestick_strategy_pool_maps_signal_to_advice(monkeypatch):

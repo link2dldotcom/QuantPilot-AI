@@ -44,6 +44,7 @@ from app.oversold_backtest import backtest_oversold_rebound
 from app.boll_kdj_rsi_backtest import backtest_boll_kdj_rsi
 from app.long_term_strategy import analyze_long_term
 from app.candlestick_strategy import analyze_candlestick
+from app.right_side_strategy import analyze_right_side
 
 
 logger = logging.getLogger(__name__)
@@ -564,6 +565,40 @@ def _candlestick_pool_advice(db, stock) -> dict:
     return _analysis_pool_advice(analyze_candlestick(bars, symbol=stock.symbol), stock)
 
 
+def _right_side_pool_advice(db, stock) -> dict:
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    analysis = analyze_right_side(bars, symbol=stock.symbol)
+    stage = analysis["state"]["stage"]
+    plan = analysis["plan"]
+    signal = analysis["signal"]
+    if stage == "first_entry_ready":
+        action = "buy"
+        suggested_quantity = plan["first_quantity"]
+    elif stage == "add_ready":
+        action = "buy"
+        suggested_quantity = plan["add_quantity"]
+    else:
+        action = "hold" if stock.quantity > 0 else "wait"
+        suggested_quantity = 0
+    detail = signal["detail"]
+    if action == "buy":
+        detail = (
+            f"{detail} 计划首笔 {plan['first_quantity']} 股（60%）、"
+            f"加仓 {plan['add_quantity']} 股（40%）。"
+        )
+    return {
+        "trade_date": analysis["as_of_date"],
+        "close": analysis["indicators"]["close"],
+        "action": action,
+        "title": signal["title"],
+        "detail": detail,
+        "suggested_quantity": suggested_quantity,
+        "score": None,
+    }
+
+
 def screen_strategy_pool(
     db,
     strategy: str = "oversold_rebound",
@@ -576,6 +611,7 @@ def screen_strategy_pool(
         "boll_kdj_rsi",
         "long_term_trend",
         "candlestick_pattern",
+        "right_side_pullback",
     }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
@@ -603,6 +639,8 @@ def screen_strategy_pool(
                 row.update(_long_term_pool_advice(db, stock))
             elif strategy == "candlestick_pattern":
                 row.update(_candlestick_pool_advice(db, stock))
+            elif strategy == "right_side_pullback":
+                row.update(_right_side_pool_advice(db, stock))
             else:
                 result = backtest_symbol(
                     db,
