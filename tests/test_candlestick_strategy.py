@@ -53,6 +53,10 @@ def test_bullish_engulfing_detected_and_scored():
     assert 0 < analysis["total_score"] <= 100
     assert analysis["signal"]["action"] in {"buy_watch", "hold", "exit"}
     assert analysis["chart"][-1]["close"] == pytest.approx(19.9)
+    last_point = analysis["chart"][-1]
+    assert last_point["high"] >= max(last_point["open"], last_point["close"])
+    assert last_point["low"] <= min(last_point["open"], last_point["close"])
+    assert last_point["volume"] > 0
     assert any(pattern["mnemonic"] for pattern in analysis["patterns"])
 
 

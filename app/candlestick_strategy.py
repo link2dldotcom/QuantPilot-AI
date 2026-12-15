@@ -600,10 +600,15 @@ def _serialise_pattern(pattern: dict[str, Any]) -> dict[str, Any]:
 
 
 def _serialise_chart(data: pd.DataFrame, bars: int = CHART_BARS) -> list[dict[str, Any]]:
+    """输出K线所需 OHLC，前端可直接绘制日K与颈线。"""
     return [
         {
             "trade_date": pd.Timestamp(row.trade_date).date().isoformat(),
+            "open": round(float(row.open), 3),
+            "high": round(float(row.high), 3),
+            "low": round(float(row.low), 3),
             "close": round(float(row.close), 3),
+            "volume": round(float(row.volume), 0),
         }
         for row in data.tail(bars).itertuples()
     ]
