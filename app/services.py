@@ -12,7 +12,7 @@ from app.data_provider import (
     PROVIDER_LABELS,
     fetch_board_stocks,
     fetch_industry_boards,
-    fetch_stock_name,
+    fetch_stock_name_with_fallback,
     fetch_supplemental_factors,
     fetch_us_index_bars,
     latest_completed_daily_end_date,
@@ -56,7 +56,7 @@ def sync_symbol(db, symbol: str, end_date: str | None = None):
     warnings = []
     if not name:
         try:
-            name = fetch_stock_name(symbol)
+            name = fetch_stock_name_with_fallback(symbol)
         except Exception as exc:
             warnings.append(f"股票名称获取失败：{exc}")
         if name and stock:

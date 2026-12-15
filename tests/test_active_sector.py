@@ -310,7 +310,7 @@ def test_fetch_board_stocks_falls_back_to_baostock(monkeypatch):
 def test_sync_symbol_saves_missing_stock_name(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
-    monkeypatch.setattr(services, "fetch_stock_name", lambda symbol: "示例公司")
+    monkeypatch.setattr(services, "fetch_stock_name_with_fallback", lambda symbol: "示例公司")
     monkeypatch.setattr(
         services,
         "fetch_daily_bars",

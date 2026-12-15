@@ -860,13 +860,15 @@ def _provider_fallback_warning(
         PROVIDER_LABELS.get(provider, provider)
         for provider, _ in failures
     )
-    warning = (
-        f"{failed_names}{data_type}数据源不可用，"
-        f"已切换{PROVIDER_LABELS.get(selected_provider, selected_provider)}备用源"
-    )
+    fallback_label = PROVIDER_LABELS.get(selected_provider, selected_provider)
     if isinstance(eastmoney_error, EastmoneyCircuitOpenError):
-        return f"{eastmoney_error}；{warning}"
-    return warning
+        if len(failures) == 1:
+            return f"东方财富疑似触发限流，已切换{fallback_label}备用源"
+        return (
+            f"东方财富疑似触发限流，{failed_names}{data_type}数据源不可用，"
+            f"已切换{fallback_label}备用源"
+        )
+    return f"{failed_names}{data_type}数据源不可用，已切换{fallback_label}备用源"
 
 
 def _tencent_index_symbol(index_code: str) -> str:
@@ -1312,8 +1314,8 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
                 data = chip_data.dropna(subset=["trade_date"])
                 if data["chip_concentration_70"].notna().sum() < 6:
                     errors.append("筹码集中度有效历史不足6个交易日")
-    except EastmoneyCircuitOpenError as exc:
-        errors.append(str(exc))
+    except EastmoneyCircuitOpenError:
+        errors.append("东方财富疑似触发限流，等待期间不会重试；筹码与资金流补充数据稍后自动重试")
         return data, errors
     except Exception as exc:
         errors.append(f"筹码集中度接口失败: {exc}")
