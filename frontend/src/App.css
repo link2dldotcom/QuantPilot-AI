@@ -304,6 +304,9 @@
 .stock-form input:focus, .stock-form select:focus, .control-fields input:focus { border-color: #51b89b; box-shadow: 0 0 0 2px rgba(81, 184, 155, .1); }
 .stock-form input::placeholder { color: #586578; }
 .optional { color: #586578; font-size: 8.0px; }
+.stock-name-row { display: flex; gap: 6px; }
+.stock-name-row input { flex: 1; min-width: 0; }
+.stock-name-row .button { height: 34px; min-height: 34px; padding: 0 10px; white-space: nowrap; }
 .form-hint { margin: -5px 0 0; color: #647287; font-size: 9.2px; line-height: 1.6; }
 
 .backtest-controls { display: grid; grid-template-columns: minmax(190px, 1fr) minmax(0, 3fr); gap: 15px 20px; align-items: center; padding: 15px 17px 11px; }

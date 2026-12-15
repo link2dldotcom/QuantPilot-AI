@@ -664,3 +664,46 @@ def test_fetch_market_index_bars_falls_back_to_baostock(monkeypatch):
     assert result["close"].tolist() == [3200, 3248]
     assert result.attrs["data_source"] == "baostock"
     assert "BaoStock" in result.attrs["data_source_warning"]
+
+
+def test_fetch_stock_name_with_fallback_switches_to_tencent(monkeypatch):
+    def fail_eastmoney(symbol):
+        raise data_provider.EastmoneyCircuitOpenError("东方财富疑似触发限流")
+
+    monkeypatch.setattr(data_provider, "fetch_stock_name", fail_eastmoney)
+    monkeypatch.setattr(data_provider, "_fetch_stock_name_tencent", lambda symbol: "腾讯示例")
+
+    assert data_provider.fetch_stock_name_with_fallback("300001") == "腾讯示例"
+
+
+def test_fetch_stock_name_with_fallback_switches_to_sina(monkeypatch):
+    def fail_eastmoney(symbol):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(data_provider, "fetch_stock_name", fail_eastmoney)
+    monkeypatch.setattr(data_provider, "_fetch_stock_name_tencent", lambda symbol: None)
+    monkeypatch.setattr(data_provider, "_fetch_stock_name_sina", lambda symbol: "新浪示例")
+
+    assert data_provider.fetch_stock_name_with_fallback("000001") == "新浪示例"
+
+
+def test_fetch_stock_name_with_fallback_reports_all_errors(monkeypatch):
+    monkeypatch.setattr(data_provider, "fetch_stock_name", lambda symbol: None)
+    monkeypatch.setattr(data_provider, "_fetch_stock_name_tencent", lambda symbol: None)
+    monkeypatch.setattr(data_provider, "_fetch_stock_name_sina", lambda symbol: None)
+
+    with pytest.raises(ValueError, match="东方财富"):
+        data_provider.fetch_stock_name_with_fallback("600519")
+
+
+def test_tencent_stock_name_parses_payload(monkeypatch):
+    class FakeResponse:
+        text = 'v_sz300001="1~特锐德~300001~10.00";'
+        encoding = "gbk"
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(data_provider.requests, "get", lambda *args, **kwargs: FakeResponse())
+
+    assert data_provider._fetch_stock_name_tencent("300001") == "特锐德"

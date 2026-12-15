@@ -945,6 +945,71 @@ def fetch_stock_name(symbol: str) -> str | None:
     return name or None
 
 
+def _market_prefix(symbol: str) -> str:
+    """按代码段推断交易所前缀，用于腾讯/新浪行情接口。"""
+    if symbol.startswith(("6", "9")):
+        return "sh"
+    if symbol.startswith(("4", "8")):
+        return "bj"
+    return "sz"
+
+
+def _response_name(response: "requests.Response") -> str | None:
+    match = re.search(r'"([^"]*)"', response.text)
+    if not match:
+        return None
+    return match.group(1)
+
+
+def _fetch_stock_name_tencent(symbol: str) -> str | None:
+    """腾讯行情备用源：v_sz000001="1~平安银行~000001~..."。"""
+    response = requests.get(f"https://qt.gtimg.cn/q={_market_prefix(symbol)}{symbol}", timeout=8)
+    response.raise_for_status()
+    response.encoding = "gbk"
+    payload = _response_name(response)
+    if not payload:
+        return None
+    parts = payload.split("~")
+    if len(parts) < 2:
+        return None
+    return parts[1].strip() or None
+
+
+def _fetch_stock_name_sina(symbol: str) -> str | None:
+    """新浪行情备用源：hq_str_sz000001="平安银行,10.00,..."。"""
+    response = requests.get(
+        f"https://hq.sinajs.cn/list={_market_prefix(symbol)}{symbol}",
+        timeout=8,
+        headers={"Referer": "https://finance.sina.com.cn"},
+    )
+    response.raise_for_status()
+    response.encoding = "gbk"
+    payload = _response_name(response)
+    if not payload:
+        return None
+    return payload.split(",")[0].strip() or None
+
+
+def fetch_stock_name_with_fallback(symbol: str) -> str | None:
+    """东方财富优先，限流或异常时自动切换腾讯、新浪备用源。"""
+    errors: list[str] = []
+    sources = (
+        ("东方财富", fetch_stock_name),
+        ("腾讯行情", _fetch_stock_name_tencent),
+        ("新浪行情", _fetch_stock_name_sina),
+    )
+    for label, fetcher in sources:
+        try:
+            name = fetcher(symbol)
+        except Exception as exc:  # noqa: BLE001 - 逐个数据源降级，最后统一抛出
+            errors.append(f"{label}：{exc}")
+            continue
+        if name:
+            return name
+        errors.append(f"{label}：未返回名称")
+    raise ValueError("；".join(errors))
+
+
 def _sina_industry_frame() -> pd.DataFrame:
     global _sina_industry_cache
     with _industry_cache_lock:

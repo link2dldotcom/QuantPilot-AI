@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from app.config import settings
-from app.data_provider import latest_completed_daily_end_date
+from app.data_provider import fetch_stock_name_with_fallback, latest_completed_daily_end_date
 from app.db import init_db, get_db
 from app.models import Stock
 from app.market_filter import BENCHMARK_INDEX_CODE
@@ -66,6 +66,24 @@ def health():
 @app.get("/api/stocks", response_model=list[StockOut])
 def list_stocks(db: Session = Depends(get_db)):
     return get_stocks(db)
+
+
+@app.get("/api/stocks/name")
+def lookup_stock_name(
+    symbol: str = Query(..., pattern=r"^\d{6}$"),
+    db: Session = Depends(get_db),
+):
+    """按代码查询股票简称，供添加股票时自动填充名称。"""
+    stock = db.get(Stock, symbol)
+    if stock is not None and stock.name:
+        return {"symbol": symbol, "name": stock.name}
+    try:
+        name = fetch_stock_name_with_fallback(symbol)
+    except Exception as exc:  # noqa: BLE001 - 第三方接口异常统一提示
+        raise HTTPException(status_code=502, detail=f"股票名称获取失败：{exc}") from exc
+    if not name:
+        raise HTTPException(status_code=404, detail=f"{symbol} 未查询到股票名称")
+    return {"symbol": symbol, "name": name}
 
 
 @app.post("/api/stocks", response_model=StockOut)

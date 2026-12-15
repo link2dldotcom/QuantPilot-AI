@@ -1052,6 +1052,7 @@ function App() {
   const [exitScoreThreshold, setExitScoreThreshold] = useState('50')
   const [newSymbol, setNewSymbol] = useState('')
   const [newName, setNewName] = useState('')
+  const [nameBusy, setNameBusy] = useState(false)
   const [newGroup, setNewGroup] = useState('watchlist')
   const [newQuantity, setNewQuantity] = useState('0')
   const [newCostPrice, setNewCostPrice] = useState('')
@@ -1586,6 +1587,25 @@ function App() {
     setNotice('')
   }
 
+  async function fetchStockName() {
+    const symbol = editingSymbol ?? newSymbol
+    if (!/^\d{6}$/.test(symbol)) {
+      setError('请先输入6位股票代码')
+      return
+    }
+    setNameBusy(true)
+    setError('')
+    try {
+      const result = await request<{ symbol: string; name: string }>(`/api/stocks/name?symbol=${symbol}`)
+      setNewName(result.name)
+      setNotice(`已获取 ${result.symbol} 的股票名称：${result.name}`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '获取股票名称失败')
+    } finally {
+      setNameBusy(false)
+    }
+  }
+
   async function saveStock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const symbol = editingSymbol ?? newSymbol
@@ -2000,7 +2020,20 @@ function App() {
                 />
                 <form className="stock-form" onSubmit={(event) => void saveStock(event)}>
                   <label>股票代码<input value={newSymbol} onChange={(event) => setNewSymbol(event.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" placeholder="例如 300043" readOnly={editingSymbol !== null} /></label>
-                  <label>股票名称 <span className="optional">选填</span><input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder={editingSymbol ? '留空保持当前名称' : '例如 星辉娱乐'} /></label>
+                  <label>股票名称 <span className="optional">选填</span>
+                    <span className="stock-name-row">
+                      <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder={editingSymbol ? '留空保持当前名称' : '例如 星辉娱乐'} />
+                      <button
+                        className="button button-ghost button-small"
+                        type="button"
+                        onClick={() => void fetchStockName()}
+                        disabled={nameBusy || (editingSymbol ?? newSymbol).length !== 6}
+                        title="按股票代码获取名称"
+                      >
+                        {nameBusy ? '获取中…' : '获取名称'}
+                      </button>
+                    </span>
+                  </label>
                   <label>分组<select value={newGroup} onChange={(event) => setNewGroup(event.target.value)}><option value="watchlist">自选股</option><option value="holding">持仓股</option></select></label>
                   <label>持仓数量<input type="number" min="0" step="1" value={newQuantity} onChange={(event) => setNewQuantity(event.target.value)} /></label>
                   <label>成本价 <span className="optional">选填</span><input type="number" min="0.0001" step="0.01" value={newCostPrice} onChange={(event) => setNewCostPrice(event.target.value)} placeholder="例如 20.40" /></label>
