@@ -77,7 +77,7 @@ def sync_symbol(db, symbol: str, end_date: str | None = None):
     if data_source_warning:
         warnings.append(data_source_warning)
     save_bars(db, symbol, frame)
-    supplemental, supplemental_warnings = fetch_supplemental_factors(symbol)
+    supplemental, supplemental_warnings = fetch_supplemental_factors(symbol, bars=frame)
     warnings.extend(supplemental_warnings)
     if not supplemental.empty:
         save_supplemental_factors(db, symbol, supplemental)

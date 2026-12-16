@@ -3,6 +3,24 @@ import pandas as pd
 from app import data_provider
 
 
+def _estimate_bars(days: int = 80) -> pd.DataFrame:
+    dates = pd.bdate_range("2025-01-02", periods=days)
+    close = pd.Series([10 + (index % 10) * 0.08 for index in range(days)])
+    high = close * 1.02
+    low = close * 0.97
+    volume = pd.Series([50000.0 + index * 120 for index in range(days)])
+    typical = (high + low + close) / 3
+    return pd.DataFrame({
+        "trade_date": dates,
+        "open": close,
+        "high": high,
+        "low": low,
+        "close": close,
+        "volume": volume,
+        "amount": typical * volume * 100,
+    })
+
+
 def test_fetch_supplemental_factors_normalizes_and_joins_api_data(monkeypatch):
     observed = {}
     dates = pd.date_range("2025-01-02", periods=6).strftime("%Y-%m-%d").tolist()
@@ -33,3 +51,31 @@ def test_fetch_supplemental_factors_normalizes_and_joins_api_data(monkeypatch):
     assert result.iloc[0]["chip_concentration_70"] == 0.12
     assert result.iloc[0]["main_net_inflow"] == 1000
     assert len(result) == 6
+
+
+def test_fetch_supplemental_factors_falls_back_to_local_estimates(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise data_provider.EastmoneyCircuitOpenError("东方财富疑似触发限流")
+
+    monkeypatch.setattr(data_provider, "_call_eastmoney", blocked)
+
+    result, warnings = data_provider.fetch_supplemental_factors(
+        "300043", bars=_estimate_bars()
+    )
+
+    assert {"trade_date", "chip_concentration_70", "main_net_inflow"}.issubset(result.columns)
+    assert result["chip_concentration_70"].notna().sum() >= 5
+    assert result["main_net_inflow"].notna().sum() >= 5
+    assert result["chip_concentration_70"].dropna().between(0, 1).all()
+    assert any("筹码集中度：东方财富不可用，已使用本地估算" in item for item in warnings)
+    assert any("主力资金：东方财富不可用，已使用本地估算" in item for item in warnings)
+
+
+def test_local_estimates_require_ohlcv_columns():
+    bars = _estimate_bars().drop(columns=["amount"])
+
+    chip = data_provider.estimate_chip_concentration_70(bars)
+    flow = data_provider.estimate_main_net_inflow(bars)
+
+    assert not chip.empty
+    assert flow.empty

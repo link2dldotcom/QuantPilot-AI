@@ -331,7 +331,7 @@ def test_sync_symbol_saves_missing_stock_name(monkeypatch):
     monkeypatch.setattr(
         services,
         "fetch_supplemental_factors",
-        lambda symbol: (pd.DataFrame(columns=["trade_date"]), []),
+        lambda symbol, bars=None: (pd.DataFrame(columns=["trade_date"]), []),
     )
 
     with Session(engine) as db:

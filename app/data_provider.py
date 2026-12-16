@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import baostock as bs
+import numpy as np
 import pandas as pd
 import akshare as ak
 import requests
@@ -1282,11 +1283,9 @@ def fetch_board_stocks(board: str) -> list[dict]:
     )
 
 
-def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
-    """Fetch recent chip concentration and main-fund flow data from AkShare."""
-    data = pd.DataFrame(columns=["trade_date"])
-    errors = []
-
+def _fetch_chip_concentration(symbol: str) -> tuple[pd.DataFrame, list[str]]:
+    """东方财富筹码集中度（70%）；失败返回空表，由调用方决定是否本地估算。"""
+    notes: list[str] = []
     try:
         chip = _call_eastmoney(
             lambda: ak.stock_cyq_em(
@@ -1295,31 +1294,32 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
             )
         )
         if chip is None or chip.empty:
-            errors.append("筹码集中度接口未返回数据")
-        else:
-            required = {"日期", "70集中度"}
-            missing = required.difference(chip.columns)
-            if missing:
-                errors.append(f"筹码集中度响应缺少字段: {sorted(missing)}")
-            else:
-                chip_data = chip[["日期", "70集中度"]].rename(
-                    columns={"日期": "trade_date", "70集中度": "chip_concentration_70"}
-                )
-                chip_data["trade_date"] = pd.to_datetime(
-                    chip_data["trade_date"], errors="coerce"
-                ).dt.date
-                chip_data["chip_concentration_70"] = pd.to_numeric(
-                    chip_data["chip_concentration_70"], errors="coerce"
-                )
-                data = chip_data.dropna(subset=["trade_date"])
-                if data["chip_concentration_70"].notna().sum() < 6:
-                    errors.append("筹码集中度有效历史不足6个交易日")
+            return pd.DataFrame(), ["筹码集中度接口未返回数据"]
+        required = {"日期", "70集中度"}
+        missing = required.difference(chip.columns)
+        if missing:
+            return pd.DataFrame(), [f"筹码集中度响应缺少字段: {sorted(missing)}"]
+        chip_data = chip[["日期", "70集中度"]].rename(
+            columns={"日期": "trade_date", "70集中度": "chip_concentration_70"}
+        )
+        chip_data["trade_date"] = pd.to_datetime(
+            chip_data["trade_date"], errors="coerce"
+        ).dt.date
+        chip_data["chip_concentration_70"] = pd.to_numeric(
+            chip_data["chip_concentration_70"], errors="coerce"
+        )
+        chip_data = chip_data.dropna(subset=["trade_date"])
+        if chip_data["chip_concentration_70"].notna().sum() < 6:
+            notes.append("筹码集中度有效历史不足6个交易日")
+        return chip_data, notes
     except EastmoneyCircuitOpenError:
-        errors.append("东方财富疑似触发限流，等待期间不会重试；筹码与资金流补充数据稍后自动重试")
-        return data, errors
+        return pd.DataFrame(), ["东方财富疑似触发限流"]
     except Exception as exc:
-        errors.append(f"筹码集中度接口失败: {exc}")
+        return pd.DataFrame(), [f"筹码集中度接口失败: {exc}"]
 
+
+def _fetch_fund_flow(symbol: str) -> tuple[pd.DataFrame, list[str]]:
+    """东方财富个股主力资金流；失败返回空表，由调用方决定是否本地估算。"""
     market = "sh" if symbol.startswith("6") else "bj" if symbol.startswith(("4", "8", "9")) else "sz"
     try:
         flow = _call_eastmoney(
@@ -1329,31 +1329,136 @@ def fetch_supplemental_factors(symbol: str) -> tuple[pd.DataFrame, list[str]]:
             )
         )
         if flow is None or flow.empty:
-            errors.append("个股资金流接口未返回数据")
-        else:
-            required = {"日期", "主力净流入-净额"}
-            missing = required.difference(flow.columns)
-            if missing:
-                errors.append(f"个股资金流响应缺少字段: {sorted(missing)}")
-            else:
-                flow_data = flow[["日期", "主力净流入-净额"]].rename(
-                    columns={
-                        "日期": "trade_date",
-                        "主力净流入-净额": "main_net_inflow",
-                    }
-                )
-                flow_data["trade_date"] = pd.to_datetime(
-                    flow_data["trade_date"], errors="coerce"
-                ).dt.date
-                flow_data["main_net_inflow"] = pd.to_numeric(
-                    flow_data["main_net_inflow"], errors="coerce"
-                )
-                flow_data = flow_data.dropna(subset=["trade_date"])
-                if flow_data["main_net_inflow"].notna().sum() < 5:
-                    errors.append("主力资金有效历史不足5个交易日")
-                data = data.merge(flow_data, on="trade_date", how="outer")
+            return pd.DataFrame(), ["个股资金流接口未返回数据"]
+        required = {"日期", "主力净流入-净额"}
+        missing = required.difference(flow.columns)
+        if missing:
+            return pd.DataFrame(), [f"个股资金流响应缺少字段: {sorted(missing)}"]
+        flow_data = flow[["日期", "主力净流入-净额"]].rename(
+            columns={
+                "日期": "trade_date",
+                "主力净流入-净额": "main_net_inflow",
+            }
+        )
+        flow_data["trade_date"] = pd.to_datetime(
+            flow_data["trade_date"], errors="coerce"
+        ).dt.date
+        flow_data["main_net_inflow"] = pd.to_numeric(
+            flow_data["main_net_inflow"], errors="coerce"
+        )
+        flow_data = flow_data.dropna(subset=["trade_date"])
+        notes = []
+        if flow_data["main_net_inflow"].notna().sum() < 5:
+            notes.append("主力资金有效历史不足5个交易日")
+        return flow_data, notes
+    except EastmoneyCircuitOpenError:
+        return pd.DataFrame(), ["东方财富疑似触发限流"]
     except Exception as exc:
-        errors.append(f"个股资金流接口失败: {exc}")
+        return pd.DataFrame(), [f"个股资金流接口失败: {exc}"]
+
+
+def estimate_chip_concentration_70(bars: pd.DataFrame, window: int = 60) -> pd.DataFrame:
+    """本地估算 70% 筹码集中度：近 window 日成交量加权价格分布的 70% 区间。
+
+    集中度 = (P85 - P15) / (P85 + P15)，与东方财富 70集中度的取值口径一致（小数）。
+    仅在东方财富不可用时作为兜底，数据会被标记为估算值。
+    """
+    required = {"trade_date", "high", "low", "close", "volume"}
+    if bars is None or bars.empty or not required.issubset(bars.columns):
+        return pd.DataFrame()
+    prices = (
+        (pd.to_numeric(bars["high"], errors="coerce")
+         + pd.to_numeric(bars["low"], errors="coerce")
+         + pd.to_numeric(bars["close"], errors="coerce")) / 3
+    ).to_numpy(dtype=float)
+    weights = pd.to_numeric(bars["volume"], errors="coerce").to_numpy(dtype=float)
+    dates = pd.to_datetime(bars["trade_date"], errors="coerce").dt.date.to_numpy()
+    rows = []
+    for index in range(len(bars)):
+        start = max(0, index - window + 1)
+        price_slice = prices[start : index + 1]
+        weight_slice = weights[start : index + 1]
+        mask = np.isfinite(price_slice) & np.isfinite(weight_slice) & (weight_slice > 0)
+        if mask.sum() < 20:
+            continue
+        price_values = price_slice[mask]
+        weight_values = weight_slice[mask]
+        order = np.argsort(price_values)
+        price_values = price_values[order]
+        cumulative = np.cumsum(weight_values[order])
+        total = cumulative[-1]
+        if total <= 0:
+            continue
+        low_price = np.interp(total * 0.15, cumulative, price_values)
+        high_price = np.interp(total * 0.85, cumulative, price_values)
+        if high_price + low_price <= 0:
+            continue
+        rows.append({
+            "trade_date": dates[index],
+            "chip_concentration_70": float((high_price - low_price) / (high_price + low_price)),
+        })
+    return pd.DataFrame(rows)
+
+
+def estimate_main_net_inflow(bars: pd.DataFrame) -> pd.DataFrame:
+    """本地估算主力资金：收盘价与当日成交均价偏离 × 成交量（单位：元）。
+
+    成交均价无法从日线直接得到时用 amount / 成交量 推导；量纲按成交额与量价关系自动识别。
+    """
+    required = {"trade_date", "close", "volume", "amount"}
+    if bars is None or bars.empty or not required.issubset(bars.columns):
+        return pd.DataFrame()
+    close = pd.to_numeric(bars["close"], errors="coerce")
+    volume = pd.to_numeric(bars["volume"], errors="coerce")
+    amount = pd.to_numeric(bars["amount"], errors="coerce")
+    implied = amount / volume.replace(0, np.nan)
+    # 成交量可能以「手」或「股」为单位：用成交额/成交量与收盘价的倍数关系自动识别
+    ratio = implied / close.replace(0, np.nan)
+    shares = volume.where(ratio <= 1.5, volume * 100)
+    average_price = amount / shares.replace(0, np.nan)
+    estimate = (close - average_price) * shares
+    result = pd.DataFrame({
+        "trade_date": pd.to_datetime(bars["trade_date"], errors="coerce").dt.date,
+        "main_net_inflow": estimate,
+    })
+    return result.dropna(subset=["trade_date", "main_net_inflow"])
+
+
+def fetch_supplemental_factors(
+    symbol: str, bars: pd.DataFrame | None = None
+) -> tuple[pd.DataFrame, list[str]]:
+    """获取筹码集中度与主力资金流。
+
+    优先东方财富；接口不可用（如限流）且有日线时，用本地估算兜底，
+    保证扫描覆盖率不被补充数据拖累，并在提示中明确标注「估算」。
+    """
+    data = pd.DataFrame(columns=["trade_date"])
+    errors: list[str] = []
+
+    chip, chip_notes = _fetch_chip_concentration(symbol)
+    if chip.empty:
+        chip = estimate_chip_concentration_70(bars) if bars is not None else pd.DataFrame()
+        if chip.empty:
+            errors.extend(chip_notes)
+        else:
+            errors.append("筹码集中度：东方财富不可用，已使用本地估算（近60日成交量加权价格分布）")
+    else:
+        errors.extend(chip_notes)
+
+    flow, flow_notes = _fetch_fund_flow(symbol)
+    if flow.empty:
+        flow = estimate_main_net_inflow(bars) if bars is not None else pd.DataFrame()
+        if flow.empty:
+            errors.extend(flow_notes)
+        else:
+            errors.append("主力资金：东方财富不可用，已使用本地估算（收盘价与成交均价偏离×成交量）")
+    else:
+        errors.extend(flow_notes)
+
+    if not chip.empty:
+        data = chip if data.empty else data.merge(chip, on="trade_date", how="outer")
+    if not flow.empty:
+        data = flow if data.empty else data.merge(flow, on="trade_date", how="outer")
 
     if not data.empty:
         data = (

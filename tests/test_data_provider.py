@@ -508,8 +508,8 @@ def test_push2_rate_limit_skips_other_eastmoney_calls_and_uses_tencent(monkeypat
     assert "东方财富疑似触发限流" in index.attrs["data_source_warning"]
     assert chip_calls == []
     assert flow_calls == []
-    assert len(warnings) == 1
-    assert "等待期间不会重试" in warnings[0]
+    assert len(warnings) == 2
+    assert all("东方财富疑似触发限流" in item for item in warnings)
 
 
 def test_eastmoney_cooldown_grows_to_forty_minutes(monkeypatch):

@@ -9,7 +9,9 @@ type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'marke
 const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback', 'left_side_reversion'] as const
 type DailyStrategy = (typeof DAILY_STRATEGIES)[number]
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
-type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
+const MAX_BATCH_SYNC = 10
+
+type BusyAction = 'refresh' | 'scan' | 'sync' | 'sync-batch' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
 type Stock = {
   symbol: string
@@ -1326,24 +1328,7 @@ function App() {
         })}`,
         { method: 'POST' },
       )
-      setSyncResults(results)
-      for (const result of results) {
-        if (
-          result.status !== 'error'
-          && result.status !== 'no_data'
-          && result.market_index_sync?.status !== 'error'
-          && result.latest_date
-        ) {
-          closedDailySyncs.current.set(result.symbol, {
-            window: result.requested_end_date ?? syncWindow,
-            result,
-          })
-        }
-      }
-      setStocks((current) => current.map((stock) => {
-        const result = results.find((item) => item.symbol === stock.symbol)
-        return !stock.name && result?.name ? { ...stock, name: result.name } : stock
-      }))
+      applySyncResults(results, syncWindow)
       const partialCount = results.filter((result) =>
         result.status === 'partial'
         || result.status === 'error'
@@ -1354,6 +1339,87 @@ function App() {
       setApiOnline(true)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '数据同步失败')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function applySyncResults(results: SyncResult[], syncWindow: string) {
+    setSyncResults(results)
+    for (const result of results) {
+      if (
+        result.status !== 'error'
+        && result.status !== 'no_data'
+        && result.market_index_sync?.status !== 'error'
+        && result.latest_date
+      ) {
+        closedDailySyncs.current.set(result.symbol, {
+          window: result.requested_end_date ?? syncWindow,
+          result,
+        })
+      }
+    }
+    setStocks((current) => current.map((stock) => {
+      const result = results.find((item) => item.symbol === stock.symbol)
+      return !stock.name && result?.name ? { ...stock, name: result.name } : stock
+    }))
+  }
+
+  async function syncBatch(symbols: string[]): Promise<boolean> {
+    if (symbols.length === 0) {
+      setError('请先勾选要同步的股票')
+      return false
+    }
+    if (symbols.length > MAX_BATCH_SYNC) {
+      setError(`一次最多同步 ${MAX_BATCH_SYNC} 只股票`)
+      return false
+    }
+    setBusy('sync-batch')
+    setError('')
+    setNotice(`批量同步 0/${symbols.length}`)
+    const syncWindow = closedDailyEndDateKey()
+    const collected: SyncResult[] = []
+    try {
+      for (let index = 0; index < symbols.length; index += 1) {
+        const symbol = symbols[index]
+        setNotice(`批量同步 ${index + 1}/${symbols.length}：${symbol}`)
+        try {
+          // 逐只复用「同步当前股」的同一个接口，行为与单独点击完全一致
+          const results = await request<SyncResult[]>(
+            `/api/data/sync?${new URLSearchParams({
+              symbol,
+              closed_daily_bars_only: 'true',
+            })}`,
+            { method: 'POST' },
+          )
+          collected.push(...results)
+        } catch (cause) {
+          collected.push({
+            symbol,
+            status: 'error',
+            message: cause instanceof Error ? cause.message : '同步失败',
+          })
+        }
+        applySyncResults([...collected], syncWindow)
+      }
+      const failedCount = collected.filter((result) => result.status === 'error' || result.status === 'no_data').length
+      const warningCount = collected.filter((result) =>
+        result.status === 'partial'
+        || result.status === 'error'
+        || result.market_index_sync?.status === 'error',
+      ).length
+      setNotice(
+        warningCount > 0
+          ? `批量同步完成，共 ${collected.length} 只股票，${warningCount} 只有补充数据警告${failedCount > 0 ? `（${failedCount} 只失败）` : ''}`
+          : `批量同步完成，共 ${collected.length} 只股票`,
+      )
+      // 批量同步涉及多只股票，需整体刷新扫描结果，否则只有当前选中股会更新
+      await loadScanResults()
+      setApiOnline(true)
+      return true
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '批量同步失败')
+      return false
     } finally {
       setBusy(null)
     }
@@ -1853,7 +1919,7 @@ function App() {
               />
 
               <section className="content-grid">
-                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} limit={20} />
+                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => setView('scan')} limit={20} onBatchSync={syncBatch} batchBusy={busy === 'sync-batch'} />
                 <FactorPanel result={selectedScan} stock={selectedStock} />
               </section>
               <SyncSummary results={syncResults} />
@@ -1867,7 +1933,7 @@ function App() {
                 <button className="button button-primary" onClick={() => void runScan()} disabled={busy !== null}><Icon name="refresh" />{busy === 'scan' ? '扫描中…' : '刷新扫描'}</button>
               </section>
               <section className="content-grid scan-layout">
-                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => undefined} expanded />
+                <ScanTable results={scanResults} selectedSymbol={selectedSymbol} onSelect={setSelectedSymbol} onViewAll={() => undefined} expanded onBatchSync={syncBatch} batchBusy={busy === 'sync-batch'} />
                 <FactorPanel result={selectedScan} stock={selectedStock} />
               </section>
               <SyncSummary results={syncResults} />
@@ -2529,17 +2595,42 @@ function PanelHeading({ title, subtitle, action }: { title: string; subtitle: st
   return <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div>{action}</div>
 }
 
-function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = false, limit }: {
+function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = false, limit, onBatchSync, batchBusy = false }: {
   results: ScanResult[]
   selectedSymbol: string
   onSelect: (symbol: string) => void
   onViewAll: () => void
   expanded?: boolean
   limit?: number
+  onBatchSync?: (symbols: string[]) => Promise<boolean>
+  batchBusy?: boolean
 }) {
   const [scoreSort, setScoreSort] = useState<'asc' | 'desc'>('desc')
+  const [batchSelection, setBatchSelection] = useState<string[]>([])
+  const [dateFilter, setDateFilter] = useState('all')
+  const [patternFilter, setPatternFilter] = useState('all')
+  const [signalFilter, setSignalFilter] = useState('all')
+  const dateOptions = useMemo(() => (
+    Array.from(new Set(results.map((result) => result.trade_date).filter((date): date is string => Boolean(date)))).sort().reverse()
+  ), [results])
+  const patternOptions = useMemo(() => (
+    Array.from(new Set(results.flatMap((result) => result.patterns ?? []))).sort((left, right) => left.localeCompare(right, 'zh-CN'))
+  ), [results])
+  const signalOptions = useMemo(() => (
+    Object.keys(signalLabels).filter((signal) => results.some((result) => result.signal === signal))
+  ), [results])
+  // 扫描结果变化后，已选过滤值可能不存在，此时回退为全部
+  const activeDateFilter = dateOptions.includes(dateFilter) ? dateFilter : 'all'
+  const activePatternFilter = patternOptions.includes(patternFilter) ? patternFilter : 'all'
+  const activeSignalFilter = signalOptions.includes(signalFilter) ? signalFilter : 'all'
+  const hasFilter = activeDateFilter !== 'all' || activePatternFilter !== 'all' || activeSignalFilter !== 'all'
+  const filteredResults = useMemo(() => results.filter((result) => (
+    (activeDateFilter === 'all' || result.trade_date === activeDateFilter)
+    && (activePatternFilter === 'all' || (result.patterns ?? []).includes(activePatternFilter))
+    && (activeSignalFilter === 'all' || result.signal === activeSignalFilter)
+  )), [results, activeDateFilter, activePatternFilter, activeSignalFilter])
   const sortedResults = useMemo(() => {
-    return [...results].sort((left, right) => {
+    return [...filteredResults].sort((left, right) => {
       const leftScore = left.status === 'ok' && typeof left.total_score === 'number' ? left.total_score : null
       const rightScore = right.status === 'ok' && typeof right.total_score === 'number' ? right.total_score : null
       if (leftScore === null && rightScore === null) return left.symbol.localeCompare(right.symbol, 'zh-CN')
@@ -2547,18 +2638,62 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
       if (rightScore === null) return -1
       return scoreSort === 'desc' ? rightScore - leftScore : leftScore - rightScore
     })
-  }, [results, scoreSort])
+  }, [filteredResults, scoreSort])
+
+  useEffect(() => {
+    // 扫描结果变化后剔除已不存在的股票，避免保留无效勾选
+    setBatchSelection((current) => current.filter((symbol) => results.some((result) => result.symbol === symbol)))
+  }, [results])
+
+  const toggleBatchSelection = (symbol: string) => {
+    setBatchSelection((current) => {
+      if (current.includes(symbol)) return current.filter((item) => item !== symbol)
+      if (current.length >= MAX_BATCH_SYNC) return current
+      return [...current, symbol]
+    })
+  }
+
+  const runBatchSync = async () => {
+    if (!onBatchSync || batchSelection.length === 0) return
+    const succeeded = await onBatchSync(batchSelection)
+    if (succeeded) setBatchSelection([])
+  }
 
   return (
     <section className="panel scan-panel">
       <PanelHeading
         title="扫描结果"
-        subtitle={scoreSort === 'desc' ? '按评分从高到低排序' : '按评分从低到高排序'}
-        action={!expanded && <button className="text-button" onClick={onViewAll}>全部结果 <Icon name="arrow" /></button>}
+        subtitle={`${scoreSort === 'desc' ? '按评分从高到低排序' : '按评分从低到高排序'}${hasFilter ? ` · 已筛选 ${filteredResults.length}/${results.length} 只` : ''}`}
+        action={(
+          <div className="scan-heading-actions">
+            <div className="pool-filters">
+              <label className="pool-filter">日期<select value={activeDateFilter} onChange={(event) => setDateFilter(event.target.value)}><option value="all">全部日期</option>{dateOptions.map((date) => <option key={date} value={date}>{date}</option>)}</select></label>
+              <label className="pool-filter">形态<select value={activePatternFilter} onChange={(event) => setPatternFilter(event.target.value)}><option value="all">全部形态</option>{patternOptions.map((pattern) => <option key={pattern} value={pattern}>{pattern}</option>)}</select></label>
+              <label className="pool-filter">信号<select value={activeSignalFilter} onChange={(event) => setSignalFilter(event.target.value)}><option value="all">全部信号</option>{signalOptions.map((signal) => <option key={signal} value={signal}>{signalLabels[signal]}</option>)}</select></label>
+            </div>
+            {onBatchSync && (
+              <>
+                <button
+                  className="button button-ghost"
+                  type="button"
+                  disabled={batchBusy || batchSelection.length === 0}
+                  onClick={() => void runBatchSync()}
+                >
+                  {batchBusy ? '批量同步中…' : `批量同步（${batchSelection.length}/${MAX_BATCH_SYNC}）`}
+                </button>
+                {batchSelection.length > 0 && (
+                  <button className="text-button" type="button" onClick={() => setBatchSelection([])}>清空</button>
+                )}
+              </>
+            )}
+            {!expanded && <button className="text-button" onClick={onViewAll}>全部结果 <Icon name="arrow" /></button>}
+          </div>
+        )}
       />
       <div className="table-scroll">
         <table className="data-table">
           <thead><tr>
+            {onBatchSync && <th className="scan-select-cell">选</th>}
             <th>股票</th>
             <th aria-sort={scoreSort === 'asc' ? 'ascending' : 'descending'}>
               <button
@@ -2573,8 +2708,21 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
             <th>信号</th><th>形态提示</th><th>覆盖率</th><th>日期</th>
           </tr></thead>
           <tbody>
-            {sortedResults.slice(0, limit).map((result) => (
+            {sortedResults.slice(0, limit).map((result) => {
+              const checked = batchSelection.includes(result.symbol)
+              return (
               <tr key={result.symbol} className={result.symbol === selectedSymbol ? 'row-selected' : ''} onClick={() => onSelect(result.symbol)}>
+                {onBatchSync && (
+                  <td className="scan-select-cell" onClick={(event) => event.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!checked && batchSelection.length >= MAX_BATCH_SYNC}
+                      onChange={() => toggleBatchSelection(result.symbol)}
+                      aria-label={`选择 ${result.symbol}`}
+                    />
+                  </td>
+                )}
                 <td><button className="stock-link" onClick={(event) => { event.stopPropagation(); onSelect(result.symbol) }}><strong>{result.symbol}</strong><span>{result.name ?? '—'}</span></button></td>
                 <td>{result.status === 'ok' ? <ScoreBadge score={result.total_score ?? 0} /> : <span className="muted">—</span>}</td>
                 <td>{result.status === 'ok' ? <span className={`signal-pill ${result.signal ?? ''}`}>{signalLabel(result.signal)}</span> : <span className="status-text">{result.status === 'insufficient_data' ? '数据不足' : result.status}</span>}</td>
@@ -2582,12 +2730,14 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
                 <td>{result.status === 'ok' ? <span className={`coverage ${result.available_factors_weight_pct === 100 ? 'full' : ''}`}>{formatNumber(result.available_factors_weight_pct, 0)}%</span> : <span className="muted">—</span>}</td>
                 <td className="date-cell">{result.trade_date ?? `${result.rows ?? 0}/${result.required_rows ?? 0}日`}</td>
               </tr>
-            ))}
-            {results.length === 0 && <tr><td colSpan={6}><EmptyState title="暂无扫描结果" detail="添加股票并同步行情后，点击刷新扫描。" /></td></tr>}
+              )
+            })}
+            {sortedResults.length === 0 && <tr><td colSpan={onBatchSync ? 7 : 6}><EmptyState title={results.length === 0 ? '暂无扫描结果' : '没有符合当前筛选的股票'} detail={results.length === 0 ? '添加股票并同步行情后，点击刷新扫描。' : '可调整日期、形态或信号筛选项。'} /></td></tr>}
           </tbody>
         </table>
       </div>
       {expanded && results.length > 0 && <div className="table-footnote">点击一行查看因子详情 · 扫描未自动触发，请使用右上方刷新按钮</div>}
+      {onBatchSync && <div className="table-footnote">勾选股票后点击「批量同步」，一次最多 {MAX_BATCH_SYNC} 只；顺序执行，东财限流时自动切换备用数据源</div>}
     </section>
   )
 }
