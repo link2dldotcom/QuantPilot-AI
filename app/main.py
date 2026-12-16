@@ -164,7 +164,7 @@ def scan(
 def strategy_pool(
     strategy: str = Query(
         "oversold_rebound",
-        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi|long_term_trend|candlestick_pattern|right_side_pullback)$",
+        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi|long_term_trend|candlestick_pattern|right_side_pullback|left_side_reversion)$",
     ),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
     exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),

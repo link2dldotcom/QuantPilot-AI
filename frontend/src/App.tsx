@@ -6,7 +6,7 @@ import { RightSideView } from './features/right-side/RightSideView'
 import { LeftSideView } from './features/left-side/LeftSideView'
 
 type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'right-side' | 'left-side' | 'stock-agent' | 'portfolio-diagnosis' | 'stocks'
-const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback'] as const
+const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback', 'left_side_reversion'] as const
 type DailyStrategy = (typeof DAILY_STRATEGIES)[number]
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
@@ -2625,7 +2625,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
       <section className="toolbar-panel strategy-pool-toolbar">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
-          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="candlestick_pattern">K线形态口诀</option><option value="right_side_pullback">右侧突破缩量回踩</option><option value="score_threshold">多因子评分策略</option></select></label>
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="candlestick_pattern">K线形态口诀</option><option value="right_side_pullback">右侧突破缩量回踩</option><option value="left_side_reversion">左侧超跌金字塔</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
             <div className="pool-thresholds">
               <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
@@ -2647,7 +2647,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
           <section className="panel strategy-pool-panel">
             <PanelHeading
               title="股票池策略信号"
-              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : result.strategy === 'right_side_pullback' ? '右侧突破缩量回踩（第二买点，60% + 40% 分批）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
+              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : result.strategy === 'right_side_pullback' ? '右侧突破缩量回踩（第二买点，60% + 40% 分批）' : result.strategy === 'left_side_reversion' ? '左侧超跌共振（30% + 40% + 30% 金字塔建仓）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
               action={<div className="pool-filters"><label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label><label className="pool-filter">依据筛选<select value={activeBasisFilter} onChange={(event) => setBasisFilter(event.target.value)}><option value="all">全部依据</option>{basisOptions.map((basis) => <option key={basis} value={basis}>{basis}</option>)}</select></label></div>}
             />
             <div className="table-scroll">

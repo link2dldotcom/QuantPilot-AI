@@ -160,6 +160,53 @@ def test_right_side_strategy_pool_maps_plan_to_advice(monkeypatch):
     assert unavailable["status"] == "insufficient_data"
 
 
+def test_left_side_strategy_pool_maps_plan_to_advice(monkeypatch):
+    stocks = [
+        SimpleNamespace(symbol="600011", name="左侧首笔", group="watchlist", quantity=0),
+        SimpleNamespace(symbol="600013", name="左侧加仓", group="holding", quantity=600),
+        SimpleNamespace(symbol="600014", name="左侧止盈", group="holding", quantity=300),
+        SimpleNamespace(symbol="600012", name="数据不足", group="watchlist", quantity=0),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: SimpleNamespace(empty=False))
+
+    def fake_analyze(bars, symbol=None, **kwargs):
+        if symbol == "600012":
+            raise ValueError("左侧交易策略至少需要 80 根日线，当前只有 40 根")
+        if symbol == "600013":
+            stage, label = "add2_ready", "二次急跌到位，可加仓 40%"
+        elif symbol == "600014":
+            stage, label = "exit_ready", "触发卖出条件，次日开盘执行"
+        else:
+            stage, label = "first_entry_ready", "超跌共振成立，可建首笔 30%"
+        return {
+            "as_of_date": "2026-12-15",
+            "indicators": {"close": 7.42},
+            "state": {"stage": stage, "stage_label": label},
+            "signal": {"title": "首笔 30% 建仓", "detail": "超跌共振成立。"},
+            "plan": {"tranche_quantities": [900, 1200, 900]},
+        }
+
+    monkeypatch.setattr(services, "analyze_left_side", fake_analyze)
+
+    result = services.screen_strategy_pool(None, strategy="left_side_reversion")
+
+    assert result["strategy"] == "left_side_reversion"
+    assert result["screened_count"] == 3
+    assert result["action_counts"]["buy"] == 2
+    assert result["action_counts"]["sell"] == 1
+    first, add, take_profit, unavailable = result["stocks"]
+    assert first["suggested_quantity"] == 900
+    assert "900 股（30%）" in first["detail"]
+    assert "1200 股（40%）" in first["detail"]
+    assert first["title"] == "超跌共振成立，可建首笔 30%"
+    assert add["suggested_quantity"] == 1200
+    assert add["title"] == "二次急跌到位，可加仓 40%"
+    assert take_profit["action"] == "sell"
+    assert take_profit["suggested_quantity"] == 0
+    assert unavailable["status"] == "insufficient_data"
+
+
 def test_unknown_strategy_rejected():
     with pytest.raises(ValueError, match="Unknown strategy"):
         services.screen_strategy_pool(None, strategy="not_a_strategy")

@@ -44,6 +44,7 @@ from app.oversold_backtest import backtest_oversold_rebound
 from app.boll_kdj_rsi_backtest import backtest_boll_kdj_rsi
 from app.long_term_strategy import analyze_long_term
 from app.candlestick_strategy import analyze_candlestick
+from app.left_side_strategy import analyze_left_side
 from app.right_side_strategy import analyze_right_side
 
 
@@ -600,6 +601,50 @@ def _right_side_pool_advice(db, stock) -> dict:
     }
 
 
+def _left_side_pool_advice(db, stock) -> dict:
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    analysis = analyze_left_side(bars, symbol=stock.symbol)
+    state = analysis["state"]
+    stage = state["stage"]
+    plan = analysis["plan"]
+    signal = analysis["signal"]
+    quantities = plan["tranche_quantities"]
+    detail = signal["detail"]
+    if stage == "first_entry_ready":
+        action = "buy"
+        suggested_quantity = quantities[0]
+        detail = (
+            f"{detail} 计划首笔 {quantities[0]} 股（30%），"
+            f"后续加仓 {quantities[1]} 股（40%）、补仓 {quantities[2]} 股（30%）。"
+        )
+    elif stage == "add2_ready":
+        action = "buy"
+        suggested_quantity = quantities[1]
+        detail = f"{detail} 计划加仓 {quantities[1]} 股（40%）。"
+    elif stage == "add3_ready":
+        action = "buy"
+        suggested_quantity = quantities[2]
+        detail = f"{detail} 计划补仓 {quantities[2]} 股（30%）。"
+    elif stage == "exit_ready":
+        action = "sell"
+        suggested_quantity = 0
+    else:
+        action = "hold" if stock.quantity > 0 else "wait"
+        suggested_quantity = 0
+    return {
+        "trade_date": analysis["as_of_date"],
+        "close": analysis["indicators"]["close"],
+        "action": action,
+        # 用阶段标签作为依据类别，便于在股票池里按“等待超跌 / 可建首笔 / 可加仓”等筛选
+        "title": state.get("stage_label") or signal["title"],
+        "detail": detail,
+        "suggested_quantity": suggested_quantity,
+        "score": None,
+    }
+
+
 def screen_strategy_pool(
     db,
     strategy: str = "oversold_rebound",
@@ -613,6 +658,7 @@ def screen_strategy_pool(
         "long_term_trend",
         "candlestick_pattern",
         "right_side_pullback",
+        "left_side_reversion",
     }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
@@ -642,6 +688,8 @@ def screen_strategy_pool(
                 row.update(_candlestick_pool_advice(db, stock))
             elif strategy == "right_side_pullback":
                 row.update(_right_side_pool_advice(db, stock))
+            elif strategy == "left_side_reversion":
+                row.update(_left_side_pool_advice(db, stock))
             else:
                 result = backtest_symbol(
                     db,
