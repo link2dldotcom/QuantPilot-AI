@@ -184,6 +184,135 @@ def test_today_advice_uses_latest_signal_and_managed_position(monkeypatch):
     assert blocked_entry["today_advice"]["checks"][4]["passed"] is False
 
 
+def test_oversold_advice_buys_when_three_of_five_conditions_pass(monkeypatch):
+    frame = _bars()
+    prepared = add_oversold_indicators(frame)
+    for column in (
+        "buy_signal",
+        "sell_lower_break",
+        "sell_new_low",
+        "sell_upper_band",
+        "sell_j_overbought",
+        "touch_mid",
+    ):
+        prepared[column] = False
+    # A 空间、B KDJ、D 成交量 满足；C MACD 与 E CCI 不满足 → 3/5
+    prepared.loc[59, "mb"] = 10.2
+    prepared.loc[59, "lb"] = 10.2
+    prepared.loc[58, "j"] = -1
+    prepared.loc[59, "j"] = 0
+    prepared.loc[59, "k"] = 10
+    prepared.loc[59, "d"] = 11
+    prepared.loc[59, "ma10_vol"] = 1200
+    prepared.loc[59, "ma50_vol"] = 1500
+    prepared.loc[58, "cci20"] = -90
+    prepared.loc[59, "cci20"] = -80
+    monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
+    monkeypatch.setattr(
+        oversold,
+        "_hourly_macd_context",
+        lambda bars, signal_date, as_of: (0.01, 0.2, 0.1),
+    )
+
+    result = backtest_oversold_rebound(
+        frame,
+        market_index_bars=_market_index_bars(frame),
+        hourly_bars=pd.DataFrame(),
+    )
+
+    advice = result["today_advice"]
+    assert advice["action"] == "buy"
+    assert "3/5" in advice["detail"]
+    passed = [check["passed"] for check in advice["checks"]]
+    assert passed[0] is True and passed[1] is True and passed[3] is True
+    assert passed[2] is False and passed[5] is False
+
+
+def test_oversold_advice_waits_below_three_conditions(monkeypatch):
+    frame = _bars()
+    prepared = add_oversold_indicators(frame)
+    for column in (
+        "buy_signal",
+        "sell_lower_break",
+        "sell_new_low",
+        "sell_upper_band",
+        "sell_j_overbought",
+        "touch_mid",
+    ):
+        prepared[column] = False
+    # 只有 A、B 满足（D 放量、C/E 不满足）→ 2/5
+    prepared.loc[59, "mb"] = 10.2
+    prepared.loc[59, "lb"] = 10.2
+    prepared.loc[58, "j"] = -1
+    prepared.loc[59, "j"] = 0
+    prepared.loc[59, "k"] = 10
+    prepared.loc[59, "d"] = 11
+    prepared.loc[59, "ma10_vol"] = 900
+    prepared.loc[59, "ma50_vol"] = 900
+    prepared.loc[58, "cci20"] = -90
+    prepared.loc[59, "cci20"] = -80
+    monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
+    monkeypatch.setattr(
+        oversold,
+        "_hourly_macd_context",
+        lambda bars, signal_date, as_of: (0.01, 0.2, 0.1),
+    )
+
+    result = backtest_oversold_rebound(
+        frame,
+        market_index_bars=_market_index_bars(frame),
+        hourly_bars=pd.DataFrame(),
+    )
+
+    advice = result["today_advice"]
+    assert advice["action"] == "wait"
+    assert "2/5" in advice["detail"]
+
+
+def test_oversold_advice_respects_market_filter_with_three_conditions(monkeypatch):
+    frame = _bars()
+    prepared = add_oversold_indicators(frame)
+    for column in (
+        "buy_signal",
+        "sell_lower_break",
+        "sell_new_low",
+        "sell_upper_band",
+        "sell_j_overbought",
+        "touch_mid",
+    ):
+        prepared[column] = False
+    prepared.loc[59, "mb"] = 10.2
+    prepared.loc[59, "lb"] = 10.2
+    prepared.loc[58, "j"] = -1
+    prepared.loc[59, "j"] = 0
+    prepared.loc[59, "k"] = 10
+    prepared.loc[59, "d"] = 11
+    prepared.loc[59, "ma10_vol"] = 1200
+    prepared.loc[59, "ma50_vol"] = 1500
+    prepared.loc[58, "cci20"] = -90
+    prepared.loc[59, "cci20"] = -80
+    monkeypatch.setattr(oversold, "add_oversold_indicators", lambda bars: prepared.copy())
+    monkeypatch.setattr(
+        oversold,
+        "_hourly_macd_context",
+        lambda bars, signal_date, as_of: (0.01, 0.2, 0.1),
+    )
+    blocked_index = _market_index_bars(frame)
+    blocked_index.loc[len(blocked_index) - 1, "close"] = 98.0
+    blocked_index.loc[len(blocked_index) - 2, "close"] = 100.0
+
+    result = backtest_oversold_rebound(
+        frame,
+        market_index_bars=blocked_index,
+        hourly_bars=pd.DataFrame(),
+    )
+
+    advice = result["today_advice"]
+    assert advice["action"] == "wait"
+    assert advice["title"] == "大盘过滤未通过，暂停买入"
+    assert advice["checks"][4]["passed"] is False
+
+
 def test_backtest_symbol_fetches_hourly_data_only_when_advice_is_requested(monkeypatch):
     hourly_bars = pd.DataFrame(
         {"trade_time": [pd.Timestamp("2025-01-03 14:00")], "close": [10.0]}

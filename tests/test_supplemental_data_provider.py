@@ -1,6 +1,21 @@
 import pandas as pd
+import pytest
 
 from app import data_provider
+
+
+@pytest.fixture(autouse=True)
+def reset_eastmoney_circuit_breaker():
+    """隔离全局熔断状态，避免其他用例触发的限流冷却影响本文件的断言。"""
+    with data_provider._eastmoney_state_lock:
+        data_provider._eastmoney_cooldown_until = 0.0
+        data_provider._eastmoney_failure_streak = 0
+        data_provider._eastmoney_last_request_at = None
+    yield
+    with data_provider._eastmoney_state_lock:
+        data_provider._eastmoney_cooldown_until = 0.0
+        data_provider._eastmoney_failure_streak = 0
+        data_provider._eastmoney_last_request_at = None
 
 
 def _estimate_bars(days: int = 80) -> pd.DataFrame:

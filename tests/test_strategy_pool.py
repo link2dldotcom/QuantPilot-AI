@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from app import services
@@ -210,6 +211,59 @@ def test_left_side_strategy_pool_maps_plan_to_advice(monkeypatch):
 def test_unknown_strategy_rejected():
     with pytest.raises(ValueError, match="Unknown strategy"):
         services.screen_strategy_pool(None, strategy="not_a_strategy")
+
+
+def _surge_frame(final_volume: float = 160000.0):
+    """79 根横盘 + 5 根回落 + 末根放量收复 MA55，仍处 60 日低点附近。"""
+    rows = []
+    dates = pd.bdate_range("2025-01-02", periods=85)
+    for index, trade_date in enumerate(dates):
+        close = 10.0 if index < 79 else 9.5
+        volume = 100000.0
+        turnover = 2.0
+        if index == len(dates) - 1:
+            close = 10.05
+            volume = final_volume
+            turnover = 3.0
+        rows.append(
+            {
+                "trade_date": trade_date.date(),
+                "open": close,
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+                "volume": volume,
+                "amount": close * volume * 100,
+                "turnover_rate": turnover,
+                "pct_change": 0.0,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_low_position_surge_advice_flags_first_volume_breakout(monkeypatch):
+    monkeypatch.setattr(services, "load_bars", lambda db, symbol: _surge_frame())
+    stock = SimpleNamespace(symbol="600021", quantity=0)
+
+    advice = services._low_position_surge_pool_advice(None, stock)
+
+    assert advice["action"] == "buy"
+    assert advice["title"] == "低位放量启动"
+    assert advice["suggested_quantity"] > 0
+    assert "首次收盘站上 MA55" in advice["detail"]
+
+
+def test_low_position_surge_advice_waits_without_volume_expansion(monkeypatch):
+    monkeypatch.setattr(
+        services, "load_bars", lambda db, symbol: _surge_frame(final_volume=105000.0)
+    )
+    stock = SimpleNamespace(symbol="600022", quantity=0)
+
+    advice = services._low_position_surge_pool_advice(None, stock)
+
+    assert advice["action"] == "wait"
+    assert advice["title"] == "未触发低位放量启动"
+    assert "成交量 ≥1.3 倍 20 日均量" in advice["detail"]
 
 
 def test_candlestick_strategy_pool_maps_signal_to_advice(monkeypatch):

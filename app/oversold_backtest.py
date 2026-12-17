@@ -19,6 +19,8 @@ STAMP_TAX_RATE = 0.0005
 SLIPPAGE_RATE = 0.001
 LOT_SIZE = 100
 CHINA_TIMEZONE = timezone(timedelta(hours=8))
+# 今日建议口径：大盘过滤通过的前提下，A-E 五项条件满足 3 条及以上即给出买入信号
+OVERSOLD_ADVICE_MIN_PASSED = 3
 
 
 def passes_fundamental_filter(
@@ -591,13 +593,15 @@ def _oversold_today_advice(
         and float(cci) > float(previous_cci)
     )
     cci_overbought = bool(latest.get("sell_cci_overbought", False))
-    advice_stock_buy_signal = bool(
-        a_passed
-        and b_passed
-        and c_passed is True
-        and d_passed
-        and cci_oversold_turn
-    )
+    advice_condition_results = [
+        a_passed,
+        b_passed,
+        c_passed is True,
+        d_passed,
+        cci_oversold_turn,
+    ]
+    advice_passed_count = sum(1 for passed in advice_condition_results if passed)
+    advice_stock_buy_signal = advice_passed_count >= OVERSOLD_ADVICE_MIN_PASSED
     advice_buy_signal = bool(
         advice_stock_buy_signal and latest["market_buy_allowed"]
     )
@@ -659,7 +663,7 @@ def _oversold_today_advice(
         {
             "name": "KDJ金叉（可选加分）",
             "passed": None,
-            "description": "已金叉" if golden_cross else "未金叉；不影响四项必选条件",
+            "description": "已金叉" if golden_cross else "未金叉；不参与 A-E 条件统计",
         },
     ]
 
@@ -676,28 +680,26 @@ def _oversold_today_advice(
         }
 
     if position_quantity == 0:
-        if hourly_macd is None:
-            return advice(
-                "wait",
-                "60分钟MACD数据不可用",
-                "历史回测仍使用日线MACD；今日建议因缺少60分钟MACD数据，不生成买入信号。",
-            )
         if advice_stock_buy_signal and not bool(latest["market_buy_allowed"]):
             return advice(
                 "wait",
                 "大盘过滤未通过，暂停买入",
-                "个股A-D抄底条件已满足，但上证综指未满足市场过滤条件或指数数据不可用，按规则暂停新买入。",
+                f"个股 A-E 条件已满足 {advice_passed_count}/5 条（≥3 条），"
+                "但上证综指未满足市场过滤条件或指数数据不可用，按规则暂停新买入。",
             )
         if advice_buy_signal:
             return advice(
                 "buy",
                 "出现策略买入信号",
-                "A-D四项入场条件全部满足。信号在最新日线收盘后确认，按策略在下一交易日开盘评估执行。",
+                f"大盘过滤通过，A-E 五项条件满足 {advice_passed_count}/5 条"
+                f"（阈值 {OVERSOLD_ADVICE_MIN_PASSED} 条）。"
+                "信号在最新日线收盘后确认，按策略在下一交易日开盘评估执行。",
             )
         return advice(
             "wait",
             "暂不建议开仓",
-            "查看下方A-D条件检查；必选条件未全部满足，暂不按此策略开仓。",
+            f"查看下方 A-E 条件检查；当前仅满足 {advice_passed_count}/5 条"
+            f"（需≥{OVERSOLD_ADVICE_MIN_PASSED} 条），暂不按此策略开仓。",
         )
 
     close = float(latest["close"])

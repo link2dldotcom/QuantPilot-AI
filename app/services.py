@@ -645,6 +645,111 @@ def _left_side_pool_advice(db, stock) -> dict:
     }
 
 
+LOW_POSITION_SURGE_VOLUME_RATIO = 1.3
+LOW_POSITION_SURGE_TURNOVER_RATIO = 1.2
+LOW_POSITION_SURGE_MA55_PREMIUM = 0.03
+LOW_POSITION_SURGE_MAX_GAIN_FROM_LOW = 0.60
+LOW_POSITION_SURGE_BUDGET_PCT = 0.20
+
+
+def _to_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if pd.isna(number) else number
+
+
+def _low_position_surge_pool_advice(db, stock) -> dict:
+    """低位放量启动：首次放量站上 MA55 且仍处低位的启动日筛选。"""
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    if len(bars) < 60:
+        raise ValueError(f"Insufficient history: got {len(bars)} rows; need at least 60")
+
+    data = add_indicators(bars)
+    last = data.iloc[-1]
+    prev = data.iloc[-2]
+    close = float(last["close"])
+    ma55 = _to_float(last.get("ma55"))
+    prev_close = _to_float(prev.get("close"))
+    prev_ma55 = _to_float(prev.get("ma55"))
+    volume_multiple = None
+    volume_ma20 = _to_float(last.get("volume_ma20"))
+    if volume_ma20:
+        volume_multiple = float(last["volume"]) / volume_ma20
+    turnover_multiple = None
+    turnover_ma20 = _to_float(last.get("turnover_ma20"))
+    turnover = _to_float(last.get("turnover_rate"))
+    if turnover_ma20 and turnover is not None:
+        turnover_multiple = turnover / turnover_ma20
+    low60 = float(data["low"].tail(60).min())
+    premium = None if not ma55 else close / ma55 - 1
+    gain_from_low = None if not low60 else close / low60 - 1
+
+    first_cross = (
+        ma55 is not None
+        and prev_close is not None
+        and prev_ma55 is not None
+        and close > ma55
+        and prev_close <= prev_ma55
+    )
+    checks = [
+        (
+            "首次收盘站上 MA55（偏离 ≤3%）",
+            first_cross and premium is not None and premium <= LOW_POSITION_SURGE_MA55_PREMIUM,
+            f"收盘 {close:.2f} / MA55 {ma55:.2f}（{premium * 100:+.1f}%）" if ma55 else "MA55 数据不足",
+        ),
+        (
+            f"成交量 ≥{LOW_POSITION_SURGE_VOLUME_RATIO:g} 倍 20 日均量",
+            volume_multiple is not None and volume_multiple >= LOW_POSITION_SURGE_VOLUME_RATIO,
+            f"{volume_multiple:.2f} 倍" if volume_multiple is not None else "成交量为空",
+        ),
+        (
+            f"换手率 ≥{LOW_POSITION_SURGE_TURNOVER_RATIO:g} 倍 20 日均换手",
+            turnover_multiple is not None and turnover_multiple >= LOW_POSITION_SURGE_TURNOVER_RATIO,
+            f"{turnover_multiple:.2f} 倍" if turnover_multiple is not None else "换手率数据缺失",
+        ),
+        (
+            "距 60 日低点涨幅 ≤60%",
+            gain_from_low is not None and gain_from_low <= LOW_POSITION_SURGE_MAX_GAIN_FROM_LOW,
+            f"+{gain_from_low * 100:.1f}%" if gain_from_low is not None else "低点数据不足",
+        ),
+    ]
+    passed = all(item[1] for item in checks)
+    as_of = pd.Timestamp(last["trade_date"]).date().isoformat()
+
+    if passed:
+        budget = 100_000 * LOW_POSITION_SURGE_BUDGET_PCT
+        quantity = int(budget / (close * 1.001) / 100) * 100
+        detail = (
+            "低位首次放量站上 MA55："
+            + "；".join(f"{label}（{detail}）" for label, _, detail in checks)
+            + f"。计划按 20% 仓位买入约 {quantity} 股。"
+        )
+        return {
+            "trade_date": as_of,
+            "close": round(close, 3),
+            "action": "buy",
+            "title": "低位放量启动",
+            "detail": detail,
+            "suggested_quantity": quantity,
+            "score": None,
+        }
+
+    unmet = [f"{label}（{detail}）" for label, ok, detail in checks if not ok]
+    return {
+        "trade_date": as_of,
+        "close": round(close, 3),
+        "action": "hold" if stock.quantity > 0 else "wait",
+        "title": "未触发低位放量启动",
+        "detail": "未满足：" + "；".join(unmet) if unmet else "条件尚未满足",
+        "suggested_quantity": 0,
+        "score": None,
+    }
+
+
 def screen_strategy_pool(
     db,
     strategy: str = "oversold_rebound",
@@ -659,6 +764,7 @@ def screen_strategy_pool(
         "candlestick_pattern",
         "right_side_pullback",
         "left_side_reversion",
+        "low_position_surge",
     }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
@@ -690,6 +796,8 @@ def screen_strategy_pool(
                 row.update(_right_side_pool_advice(db, stock))
             elif strategy == "left_side_reversion":
                 row.update(_left_side_pool_advice(db, stock))
+            elif strategy == "low_position_surge":
+                row.update(_low_position_surge_pool_advice(db, stock))
             else:
                 result = backtest_symbol(
                     db,
