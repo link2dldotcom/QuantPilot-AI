@@ -2607,30 +2607,8 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
 }) {
   const [scoreSort, setScoreSort] = useState<'asc' | 'desc'>('desc')
   const [batchSelection, setBatchSelection] = useState<string[]>([])
-  const [dateFilter, setDateFilter] = useState('all')
-  const [patternFilter, setPatternFilter] = useState('all')
-  const [signalFilter, setSignalFilter] = useState('all')
-  const dateOptions = useMemo(() => (
-    Array.from(new Set(results.map((result) => result.trade_date).filter((date): date is string => Boolean(date)))).sort().reverse()
-  ), [results])
-  const patternOptions = useMemo(() => (
-    Array.from(new Set(results.flatMap((result) => result.patterns ?? []))).sort((left, right) => left.localeCompare(right, 'zh-CN'))
-  ), [results])
-  const signalOptions = useMemo(() => (
-    Object.keys(signalLabels).filter((signal) => results.some((result) => result.signal === signal))
-  ), [results])
-  // 扫描结果变化后，已选过滤值可能不存在，此时回退为全部
-  const activeDateFilter = dateOptions.includes(dateFilter) ? dateFilter : 'all'
-  const activePatternFilter = patternOptions.includes(patternFilter) ? patternFilter : 'all'
-  const activeSignalFilter = signalOptions.includes(signalFilter) ? signalFilter : 'all'
-  const hasFilter = activeDateFilter !== 'all' || activePatternFilter !== 'all' || activeSignalFilter !== 'all'
-  const filteredResults = useMemo(() => results.filter((result) => (
-    (activeDateFilter === 'all' || result.trade_date === activeDateFilter)
-    && (activePatternFilter === 'all' || (result.patterns ?? []).includes(activePatternFilter))
-    && (activeSignalFilter === 'all' || result.signal === activeSignalFilter)
-  )), [results, activeDateFilter, activePatternFilter, activeSignalFilter])
   const sortedResults = useMemo(() => {
-    return [...filteredResults].sort((left, right) => {
+    return [...results].sort((left, right) => {
       const leftScore = left.status === 'ok' && typeof left.total_score === 'number' ? left.total_score : null
       const rightScore = right.status === 'ok' && typeof right.total_score === 'number' ? right.total_score : null
       if (leftScore === null && rightScore === null) return left.symbol.localeCompare(right.symbol, 'zh-CN')
@@ -2638,7 +2616,7 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
       if (rightScore === null) return -1
       return scoreSort === 'desc' ? rightScore - leftScore : leftScore - rightScore
     })
-  }, [filteredResults, scoreSort])
+  }, [results, scoreSort])
 
   useEffect(() => {
     // 扫描结果变化后剔除已不存在的股票，避免保留无效勾选
@@ -2663,14 +2641,9 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
     <section className="panel scan-panel">
       <PanelHeading
         title="扫描结果"
-        subtitle={`${scoreSort === 'desc' ? '按评分从高到低排序' : '按评分从低到高排序'}${hasFilter ? ` · 已筛选 ${filteredResults.length}/${results.length} 只` : ''}`}
+        subtitle={scoreSort === 'desc' ? '按评分从高到低排序' : '按评分从低到高排序'}
         action={(
           <div className="scan-heading-actions">
-            <div className="pool-filters">
-              <label className="pool-filter">日期<select value={activeDateFilter} onChange={(event) => setDateFilter(event.target.value)}><option value="all">全部日期</option>{dateOptions.map((date) => <option key={date} value={date}>{date}</option>)}</select></label>
-              <label className="pool-filter">形态<select value={activePatternFilter} onChange={(event) => setPatternFilter(event.target.value)}><option value="all">全部形态</option>{patternOptions.map((pattern) => <option key={pattern} value={pattern}>{pattern}</option>)}</select></label>
-              <label className="pool-filter">信号<select value={activeSignalFilter} onChange={(event) => setSignalFilter(event.target.value)}><option value="all">全部信号</option>{signalOptions.map((signal) => <option key={signal} value={signal}>{signalLabels[signal]}</option>)}</select></label>
-            </div>
             {onBatchSync && (
               <>
                 <button
@@ -2732,7 +2705,7 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
               </tr>
               )
             })}
-            {sortedResults.length === 0 && <tr><td colSpan={onBatchSync ? 7 : 6}><EmptyState title={results.length === 0 ? '暂无扫描结果' : '没有符合当前筛选的股票'} detail={results.length === 0 ? '添加股票并同步行情后，点击刷新扫描。' : '可调整日期、形态或信号筛选项。'} /></td></tr>}
+            {results.length === 0 && <tr><td colSpan={onBatchSync ? 7 : 6}><EmptyState title="暂无扫描结果" detail="添加股票并同步行情后，点击刷新扫描。" /></td></tr>}
           </tbody>
         </table>
       </div>
