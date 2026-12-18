@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import llm_client, stock_agent
 from app.db import Base
+from app.indicators import add_indicators
 from app.models import DailyBar, Stock
 from app.stock_agent import (
     analyze_stock_with_llm,
@@ -112,6 +113,8 @@ def test_build_stock_context_includes_strategy_results(db_session):
     assert context["group"] == "watchlist"
     assert context["bar_count"] == 420
     assert context["latest"]["close"] is not None
+    assert context["latest"]["volume_ratio_5d"] is not None
+    assert context["latest"]["turnover_rate"] is not None
     assert context["score"] is not None
     assert context["long_term"] is not None
     assert context["candlestick"] is not None
@@ -134,6 +137,10 @@ def test_format_context_markdown_declares_units(db_session):
 
     assert "价格与成本：元" in markdown
     assert "成交量：手（1手=100股）" in markdown
+    assert "日线量比近似值（当日成交量/此前5日均量）" in markdown
+    assert "不是盘中同一时点的分钟量比" in markdown
+    assert "量比与换手率口诀分析" in markdown
+    assert "不能证明资金净流入" in markdown
     assert "## 六因子评分" in markdown
     assert "## 中长期趋势" in markdown
     assert "## K线形态与口诀" in markdown
@@ -179,6 +186,8 @@ def test_analyze_stock_with_llm_sends_context(monkeypatch, db_session):
     assert "量价共振超跌反弹策略" in captured["messages"][1]["content"]
     assert "布林KDJ RSI共振策略" in captured["messages"][1]["content"]
     assert "多周期共振交易策略" in captured["messages"][1]["content"]
+    assert "比较日线量比与此前5个交易日均量" in captured["messages"][0]["content"]
+    assert "换手率不等同于资金净流入" in captured["messages"][0]["content"]
     assert "【量价共振超跌反弹策略条件检查】" in captured["messages"][1]["content"]
     assert "【布林KDJ RSI共振策略条件检查】" in captured["messages"][1]["content"]
     assert "【多周期共振交易策略条件检查】" in captured["messages"][1]["content"]
@@ -216,6 +225,24 @@ def test_chat_always_uses_glm(monkeypatch):
         )
         assert result["provider"] == "glm"
         assert result["content"] == "GLM 回复"
+
+
+def test_daily_volume_ratio_compares_today_with_previous_five_sessions():
+    dates = pd.bdate_range("2024-01-02", periods=26)
+    volumes = [10, 20, 30, 40, 50] * 5 + [45]
+    bars = pd.DataFrame({
+        "trade_date": dates,
+        "open": [10.0] * 26,
+        "high": [10.2] * 26,
+        "low": [9.8] * 26,
+        "close": [10.0] * 26,
+        "volume": volumes,
+    })
+
+    enriched = add_indicators(bars)
+
+    assert pd.isna(enriched.loc[:4, "volume_ratio_5d"]).all()
+    assert enriched.loc[25, "volume_ratio_5d"] == pytest.approx(1.5)
 
 
 def test_chat_wraps_glm_failure(monkeypatch):

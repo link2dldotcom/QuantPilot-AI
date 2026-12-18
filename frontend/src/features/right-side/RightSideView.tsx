@@ -8,6 +8,7 @@ import type {
   RightSideParams,
   RightSideTrade,
 } from './types'
+import { VolumePullbackPanel } from './VolumePullbackPanel'
 import './right-side.css'
 
 const ANALYSIS_STORAGE_KEY = 'quantpilot-ai.right-side-analysis'
@@ -333,6 +334,8 @@ export function RightSideView({ symbol, stockName }: { symbol: string; stockName
 
   return (
     <>
+      <VolumePullbackPanel />
+
       <section className="panel rs-controls">
         <div className="rs-controls-head">
           <div className="rs-heading">
@@ -403,9 +406,23 @@ export function RightSideView({ symbol, stockName }: { symbol: string; stockName
               tone="neutral"
             />
             <StatCard
-              label="收盘 / MA20 / 量比"
+              label="收盘 / MA20"
               value={`${formatNumber(analysis.indicators.close, 2)} / ${formatNumber(analysis.indicators.ma20, 2)}`}
-              detail={`MACD 柱 ${formatNumber(analysis.indicators.macd_bar, 3)} · 量比 ${formatNumber(analysis.indicators.volume_ratio, 2)}`}
+              detail={`MACD 柱 ${formatNumber(analysis.indicators.macd_bar, 3)}`}
+              tone="neutral"
+            />
+            <StatCard
+              label="量比"
+              value={formatNumber(analysis.indicators.volume_ratio, 2)}
+              detail="当日成交量 / 20 日平均成交量"
+              tone="neutral"
+            />
+            <StatCard
+              label="换手率"
+              value={analysis.indicators.turnover_rate == null
+                ? '—'
+                : `${formatNumber(analysis.indicators.turnover_rate, 2)}%`}
+              detail={analysis.indicators.turnover_rate == null ? '行情源未提供当日换手率' : '最新日线换手率'}
               tone="neutral"
             />
           </section>

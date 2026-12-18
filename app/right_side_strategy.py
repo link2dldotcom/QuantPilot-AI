@@ -545,6 +545,7 @@ def _serialise_indicators(row: pd.Series) -> dict[str, Any]:
         "volume",
         "volume_ma5",
         "volume_ratio",
+        "turnover_rate",
     )
     return {key: _round(row.get(key)) for key in keys}
 

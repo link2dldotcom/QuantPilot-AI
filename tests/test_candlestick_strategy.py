@@ -5,6 +5,7 @@ from app.candlestick_strategy import (
     add_candlestick_indicators,
     analyze_candlestick,
     backtest_candlestick,
+    derive_signal,
     detect_candle_patterns,
     score_factors,
 )
@@ -73,6 +74,56 @@ def test_hammer_at_low_position_is_bullish():
     names = {pattern["name"]: pattern for pattern in patterns}
     assert "锤子线" in names
     assert names["锤子线"]["direction"] == "bullish"
+
+
+def test_pattern_breakout_triggers_buy_before_score_threshold():
+    patterns = [
+        {
+            "name": "红三兵",
+            "direction": "bullish",
+            "kind": "candle",
+            "mnemonic": "三根阳线步步高",
+            "detail": "连续三根阳线收盘抬高",
+            "strength": 2,
+            "trade_date": "2026-12-10",
+            "confirmed_at": "2026-12-10",
+            "active": True,
+            "neckline": None,
+        }
+    ]
+    trends = {
+        "daily": {"trend": "up"},
+        "weekly": {"trend": "sideways"},
+        "monthly": {"trend": "down"},
+    }
+    row = pd.Series({"close": 11.0, "ma60": 9.0})
+
+    triggered = derive_signal(
+        {"total": 60.0}, patterns, trends, row, prior_high_5=10.5
+    )
+    assert triggered["action"] == "buy_watch"
+    assert "前置" in triggered["detail"]
+
+    # 未站上近5日高点仍保持观察
+    waiting = derive_signal(
+        {"total": 60.0}, patterns, trends, row, prior_high_5=12.0
+    )
+    assert waiting["action"] == "hold"
+
+    # 价格形态以颈线为突破基准
+    price_pattern = [
+        {
+            **patterns[0],
+            "name": "头肩底",
+            "kind": "price",
+            "strength": 3,
+            "neckline": 10.0,
+        }
+    ]
+    neckline_break = derive_signal(
+        {"total": 60.0}, price_pattern, trends, row, prior_high_5=12.0
+    )
+    assert neckline_break["action"] == "buy_watch"
 
 
 def test_score_factors_within_bounds_and_backtest_runs():

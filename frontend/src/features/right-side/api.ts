@@ -1,5 +1,10 @@
 import { request } from '../../services/api'
-import type { RightSideAnalysis, RightSideBacktest, RightSideParams } from './types'
+import type {
+  RightSideAnalysis,
+  RightSideBacktest,
+  RightSideParams,
+  VolumePullbackScreenResult,
+} from './types'
 
 function buildQuery(symbol: string, params: RightSideParams): string {
   return new URLSearchParams({
@@ -19,4 +24,8 @@ export function analyzeRightSide(symbol: string, params: RightSideParams): Promi
 
 export function backtestRightSide(symbol: string, params: RightSideParams): Promise<RightSideBacktest> {
   return request<RightSideBacktest>(`/api/right-side/backtest?${buildQuery(symbol, params)}`)
+}
+
+export function screenVolumePullback(): Promise<VolumePullbackScreenResult> {
+  return request<VolumePullbackScreenResult>('/api/right-side/portfolio-screen')
 }

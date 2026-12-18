@@ -12,6 +12,7 @@ export type RightSideIndicatorSet = {
   volume: number | null
   volume_ma5: number | null
   volume_ratio: number | null
+  turnover_rate: number | null
 }
 
 export type RightSideBreakout = {
@@ -189,4 +190,37 @@ export type RightSideParams = {
   volExpandRatio: number
   volShrinkRatio: number
   positionPct: number
+}
+
+export type VolumePullbackCandidate = {
+  code: string
+  stock_name: string | null
+  status: 'buyable' | 'watch'
+  start_date: string
+  start_return_pct: number
+  start_volume_ratio: number
+  signal_date: string
+  close: number
+  turnover_rate: number
+  volume_ratio: number
+  pullback_pct: number
+  strength: number
+}
+
+export type VolumePullbackExcludedStock = {
+  code: string
+  name: string | null
+  reason: string
+}
+
+export type VolumePullbackScreenResult = {
+  data_source: string
+  as_of_date: string
+  stock_pool_count: number
+  scanned_count: number
+  candidate_count: number
+  buyable_count: number
+  watch_count: number
+  excluded_stocks: VolumePullbackExcludedStock[]
+  candidates: VolumePullbackCandidate[]
 }

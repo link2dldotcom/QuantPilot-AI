@@ -6,7 +6,7 @@ import { RightSideView } from './features/right-side/RightSideView'
 import { LeftSideView } from './features/left-side/LeftSideView'
 
 type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'market-review' | 'board-stocks' | 'backtest' | 'long-term' | 'right-side' | 'left-side' | 'stock-agent' | 'portfolio-diagnosis' | 'stocks'
-const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback', 'left_side_reversion', 'low_position_surge'] as const
+const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback', 'left_side_reversion', 'low_position_surge', 'volume_turnover_ma'] as const
 type DailyStrategy = (typeof DAILY_STRATEGIES)[number]
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 const MAX_BATCH_SYNC = 10
@@ -1793,7 +1793,7 @@ function App() {
     'long-term': { eyebrow: '中长期研究 · 形态研究', title: '中长期趋势 · K线形态口诀', description: '一页两套研究：月/周/日趋势与已确认 Pivot 的六因子评分，以及单/双/三根K线组合与经典形态口诀；两套结果各自独立保存，随时切换查看。' },
     'right-side': { eyebrow: '右侧交易', title: '右侧突破后缩量回踩策略', description: '先确认放量上穿 MA20 的右侧突破，再跟踪 1~5 日缩量回踩与止跌K线，按 60% + 40% 分批建仓，配合硬止损、保本与跌破 MA20 趋势止盈。' },
     'left-side': { eyebrow: '左侧交易', title: '左侧超跌共振与金字塔建仓策略', description: '在超跌共振（跌破布林下轨或 BIAS ≤ -8%、RSI6 与 J 双超卖、量能萎缩）时分 30% / 40% / 30% 金字塔建仓，反弹触及 MA20 减半、上轨或盈利 15% 清仓，并用 8% 硬止损与时间止损保底。' },
-    'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '把本地行情、六因子评分、中长期与K线形态结果，以及多周期共振交易（日线 + 60分钟）条件检查交给智谱 GLM-4-Flash（免费）归纳。' },
+    'stock-agent': { eyebrow: '智能研究', title: 'AI 个股分析 Agent', description: '结合本地行情、量比与换手率解读、六因子评分、中长期与K线形态结果，以及多周期共振交易（日线 + 60分钟）条件检查，由智谱 GLM-4-Flash（免费）归纳。' },
     'portfolio-diagnosis': { eyebrow: '持仓风控', title: '持仓股诊断', description: '汇总全部持仓的评分、趋势、形态与既存策略信号，可选生成 AI 组合解读。' },
     stocks: { eyebrow: '标的管理', title: '股票列表', description: '管理扫描范围，并为标的同步历史行情数据。' },
   }
@@ -2775,7 +2775,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
       <section className="toolbar-panel strategy-pool-toolbar">
         <div className="toolbar-intro"><span className="toolbar-icon violet-bg"><Icon name="scan" /></span><div><strong>应用当前策略筛选管理股票</strong><p>只分析本地已缓存日线，不会批量同步行情；若日期滞后，请先选择对应股票并同步行情。</p></div></div>
         <div className="strategy-pool-controls">
-          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="candlestick_pattern">K线形态口诀</option><option value="right_side_pullback">右侧突破缩量回踩</option><option value="left_side_reversion">左侧超跌金字塔</option><option value="low_position_surge">低位放量启动</option><option value="score_threshold">多因子评分策略</option></select></label>
+          <label>买卖策略<select value={strategy} onChange={(event) => onStrategyChange(event.target.value as DailyStrategy)}><option value="oversold_rebound">量价共振超跌反弹</option><option value="boll_kdj_rsi">布林KDJ RSI共振</option><option value="long_term_trend">长期趋势六因子</option><option value="candlestick_pattern">K线形态口诀</option><option value="right_side_pullback">右侧突破缩量回踩</option><option value="left_side_reversion">左侧超跌金字塔</option><option value="low_position_surge">低位放量启动</option><option value="volume_turnover_ma">量比换手均线</option><option value="score_threshold">多因子评分策略</option></select></label>
           {strategy === 'score_threshold' && (
             <div className="pool-thresholds">
               <label>买入分≥<input type="number" min="0" max="100" step="1" value={entryScoreThreshold} onChange={(event) => onEntryScoreThresholdChange(event.target.value)} /></label>
@@ -2797,7 +2797,7 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
           <section className="panel strategy-pool-panel">
             <PanelHeading
               title="股票池策略信号"
-              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : result.strategy === 'right_side_pullback' ? '右侧突破缩量回踩（第二买点，60% + 40% 分批）' : result.strategy === 'left_side_reversion' ? '左侧超跌共振（30% + 40% + 30% 金字塔建仓）' : result.strategy === 'low_position_surge' ? '低位放量启动（首次放量站上 MA55 且距60日低点 ≤60%）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
+              subtitle={`${result.strategy === 'oversold_rebound' ? '量价共振超跌反弹' : result.strategy === 'boll_kdj_rsi' ? '布林KDJ RSI共振' : result.strategy === 'long_term_trend' ? '长期趋势六因子（月/周/日共振）' : result.strategy === 'candlestick_pattern' ? 'K线形态口诀' : result.strategy === 'right_side_pullback' ? '右侧突破缩量回踩（第二买点，60% + 40% 分批）' : result.strategy === 'left_side_reversion' ? '左侧超跌共振（30% + 40% + 30% 金字塔建仓）' : result.strategy === 'low_position_surge' ? '低位放量启动（首次放量站上 MA55 且距60日低点 ≤60%）' : result.strategy === 'volume_turnover_ma' ? '量比换手均线（九阶段口诀：量比 + 换手率 + MA5/10/20/55）' : '多因子评分'} · 逐只按最新日线生成操作建议`}
               action={<div className="pool-filters"><label className="pool-filter">信号筛选<select value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}><option value="all">全部信号</option><option value="buy">买入</option><option value="sell">卖出</option><option value="reduce">减仓</option><option value="wait">观望</option><option value="hold">持有</option></select></label><label className="pool-filter">依据筛选<select value={activeBasisFilter} onChange={(event) => setBasisFilter(event.target.value)}><option value="all">全部依据</option>{basisOptions.map((basis) => <option key={basis} value={basis}>{basis}</option>)}</select></label></div>}
             />
             <div className="table-scroll">

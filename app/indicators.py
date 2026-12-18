@@ -26,6 +26,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["volume_ma5"] = out["volume"].rolling(5).mean()
     out["volume_ma20"] = out["volume"].rolling(20).mean()
     out["volume_ratio_5_20"] = out["volume_ma5"] / out["volume_ma20"].replace(0, np.nan)
+    previous_volume_ma5 = out["volume"].shift(1).rolling(5, min_periods=5).mean()
+    out["volume_ratio_5d"] = (
+        out["volume"] / previous_volume_ma5.replace(0, np.nan)
+    )
     out["high_20d_prev"] = out["high"].shift(1).rolling(20).max()
     out["price_range_20d_pct"] = (
         out["high"].rolling(20).max() / out["low"].rolling(20).min() - 1

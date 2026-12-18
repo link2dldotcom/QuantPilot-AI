@@ -43,6 +43,7 @@ from app.backtest import (
 from app.oversold_backtest import backtest_oversold_rebound
 from app.boll_kdj_rsi_backtest import backtest_boll_kdj_rsi
 from app.long_term_strategy import analyze_long_term
+from app.volume_turnover_ma_strategy import analyze_volume_turnover_ma
 from app.candlestick_strategy import analyze_candlestick
 from app.left_side_strategy import analyze_left_side
 from app.right_side_strategy import analyze_right_side
@@ -750,6 +751,36 @@ def _low_position_surge_pool_advice(db, stock) -> dict:
     }
 
 
+def _volume_turnover_pool_advice(db, stock) -> dict:
+    """量比换手均线：按九阶段口诀把最新日线归类并给出操作建议。"""
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    analysis = analyze_volume_turnover_ma(
+        bars,
+        symbol=stock.symbol,
+        position_quantity=stock.quantity,
+    )
+    action = {
+        "buy_watch": "buy",
+        "sell": "sell",
+        "hold": "hold",
+        "wait": "wait",
+    }[analysis["signal"]["action"]]
+    detail = analysis["signal"]["detail"]
+    if action == "buy" and analysis["suggested_quantity"] == 0:
+        detail += " 当前价高于账户可用资金可买数量，建议先补充资金再执行。"
+    return {
+        "trade_date": analysis["as_of_date"],
+        "close": round(analysis["close"], 3),
+        "action": action,
+        "title": f"量比换手均线·{analysis['stage_name']}",
+        "detail": detail,
+        "suggested_quantity": analysis["suggested_quantity"] if action == "buy" else 0,
+        "score": None,
+    }
+
+
 def screen_strategy_pool(
     db,
     strategy: str = "oversold_rebound",
@@ -765,6 +796,7 @@ def screen_strategy_pool(
         "right_side_pullback",
         "left_side_reversion",
         "low_position_surge",
+        "volume_turnover_ma",
     }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
@@ -798,6 +830,8 @@ def screen_strategy_pool(
                 row.update(_left_side_pool_advice(db, stock))
             elif strategy == "low_position_surge":
                 row.update(_low_position_surge_pool_advice(db, stock))
+            elif strategy == "volume_turnover_ma":
+                row.update(_volume_turnover_pool_advice(db, stock))
             else:
                 result = backtest_symbol(
                     db,

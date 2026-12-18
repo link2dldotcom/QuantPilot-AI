@@ -103,6 +103,17 @@ def test_analyze_reports_first_entry_ready():
     assert all(condition["passed"] for condition in stage_two["items"])
 
 
+def test_analyze_includes_volume_ratio_and_turnover_rate():
+    bars = _bars([])
+    bars["turnover_rate"] = 1.37
+
+    analysis = analyze_right_side(bars, symbol="600000")
+    expected_volume_ratio = add_right_side_indicators(bars).iloc[-1]["volume_ratio"]
+
+    assert analysis["indicators"]["volume_ratio"] == pytest.approx(round(expected_volume_ratio, 3))
+    assert analysis["indicators"]["turnover_rate"] == pytest.approx(1.37)
+
+
 def test_backtest_builds_tranches_and_exits_on_ma20_break():
     result = backtest_right_side(_bars(UPTREND_CONTINUATION), symbol="600000")
     assert result["strategy"] == "right_side_pullback"

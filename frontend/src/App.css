@@ -263,8 +263,8 @@
 .strategy-pool-table .pool-close { display: block; margin-top: 4px; color: #6f7c91; font-size: 9.2px; }
 .strategy-pool-table .pool-reason { min-width: 250px; max-width: 520px; white-space: normal; line-height: 1.5; }
 .pool-reason strong, .pool-reason span { display: block; }
-.pool-reason strong { margin-bottom: 3px; color: #cbd5e2; font-size: 10.3px; font-weight: 600; }
-.pool-reason span { color: #7e8b9e; font-size: 9.2px; }
+.pool-reason strong { margin-bottom: 3px; color: #cbd5e2; font-size: 13px; font-weight: 600; }
+.pool-reason span { color: #7e8b9e; font-size: 12px; font-weight: bold; }
 .pool-action, .pool-status { display: inline-flex; align-items: center; padding: 4px 7px; border: 1px solid; border-radius: 5px; font-size: 9.2px; white-space: nowrap; }
 .pool-action.action-buy { border-color: rgba(91, 203, 165, .2); background: rgba(55, 134, 108, .12); color: #79d8b8; }
 .pool-action.action-sell { border-color: rgba(218, 112, 121, .2); background: rgba(122, 56, 67, .12); color: #df9298; }

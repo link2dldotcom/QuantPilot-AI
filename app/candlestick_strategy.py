@@ -529,6 +529,20 @@ def score_factors(
     }
 
 
+def _breaks_out(
+    pattern: dict[str, Any],
+    close: float,
+    prior_high_5: float | None,
+) -> bool:
+    """形态是否已完成突破：价格形态看颈线，K线口诀看近5日高点。"""
+    neckline = _num(pattern.get("neckline"))
+    if neckline is not None and neckline > 0:
+        return close >= neckline
+    if prior_high_5 is None or prior_high_5 <= 0:
+        return False
+    return close >= prior_high_5
+
+
 def derive_signal(
     factors: dict[str, float],
     patterns: list[dict[str, Any]],
@@ -537,6 +551,7 @@ def derive_signal(
     *,
     entry_score: float = 70,
     exit_score: float = 45,
+    prior_high_5: float | None = None,
 ) -> dict[str, Any]:
     bullish = [
         pattern for pattern in patterns
@@ -554,6 +569,11 @@ def derive_signal(
     close = _num(row.get("close")) or 0.0
     ma60 = _num(row.get("ma60"))
     daily_trend = (trends.get("daily") or {}).get("trend")
+    # 形态触发前置：强度≥2的看涨形态 + 收盘站上颈线（价格形态）或近5日高点（K线口诀）
+    triggered = [
+        pattern for pattern in bullish
+        if _breaks_out(pattern, close, prior_high_5)
+    ]
 
     if bearish or factors["total"] < exit_score or (
         daily_trend == "down" and ma60 is not None and close < ma60
@@ -561,10 +581,19 @@ def derive_signal(
         action = "exit"
         title = "退出观察"
         detail = "出现看跌形态或评分走弱，优先控制回撤。"
-    elif factors["total"] >= entry_score and bullish and up_timeframes >= 1:
+    elif up_timeframes >= 1 and (
+        triggered or (factors["total"] >= entry_score and bullish)
+    ):
         action = "buy_watch"
         title = "买入观察"
-        detail = "K线口诀与多周期趋势共振，等待突破或回踩确认后介入。"
+        if factors["total"] >= entry_score and bullish:
+            detail = "K线口诀与多周期趋势共振，等待突破或回踩确认后介入。"
+        else:
+            names = "、".join(pattern["name"] for pattern in triggered)
+            detail = (
+                f"出现强度≥2的看涨形态（{names}）且收盘站上颈线/近5日高点，"
+                f"按形态触发规则前置买入观察；当前总分 {factors['total']:.0f} 未达 {entry_score:.0f}。"
+            )
     else:
         action = "hold"
         title = "持有观察"
@@ -648,7 +677,11 @@ def analyze_candlestick(
     patterns = detect_patterns_for_analysis(data)
     last = data.iloc[-1]
     factors = score_factors(last, patterns, trends)
-    signal = derive_signal(factors, patterns, trends, last)
+    recent_highs = data["high"].iloc[max(0, len(data) - 6):len(data) - 1]
+    prior_high_5 = float(recent_highs.max()) if len(recent_highs) else None
+    signal = derive_signal(
+        factors, patterns, trends, last, prior_high_5=prior_high_5
+    )
     position = calculate_position(
         data,
         initial_capital,
@@ -779,9 +812,11 @@ def backtest_candlestick(
         }
         patterns = detect_candle_patterns(data, index)
         factors = score_factors(row, patterns, trends)
+        prior_highs = data["high"].iloc[max(0, index - 5):index]
         signal = derive_signal(
             factors, patterns, trends, row,
             entry_score=entry_score, exit_score=exit_score,
+            prior_high_5=float(prior_highs.max()) if len(prior_highs) else None,
         )
 
         if quantity == 0 and signal["action"] == "buy_watch":

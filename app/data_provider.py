@@ -302,7 +302,7 @@ def latest_completed_daily_end_date(now: datetime | None = None) -> str:
 
 
 def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str | None = None) -> pd.DataFrame:
-    """Fetch daily bars from Tushare, Eastmoney, Tencent, BaoStock, or JoinQuant."""
+    """Fetch daily bars from Eastmoney, Tushare, Tencent, BaoStock, or JoinQuant."""
     start = start_date or settings.data_start_date
     end = end_date or settings.data_end_date or date.today().strftime("%Y%m%d")
     fallback_providers = (
@@ -354,9 +354,11 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
             ),
         ),
     )
-    providers = []
+    # 东财优先；配置 TUSHARE_TOKEN 后 Tushare 作为第二备用源，其后才是腾讯 / BaoStock / 聚宽
+    providers = list(fallback_providers)
     if settings.tushare_token and ts is not None:
-        providers.append(
+        providers.insert(
+            1,
             (
                 "tushare",
                 lambda: _call_tushare(
@@ -368,9 +370,8 @@ def fetch_daily_bars(symbol: str, start_date: str | None = None, end_date: str |
                         freq="D",
                     )
                 ),
-            )
+            ),
         )
-    providers.extend(fallback_providers)
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:
@@ -780,9 +781,11 @@ def fetch_market_index_bars(
             ),
         ),
     )
-    providers = []
+    # 东财优先；配置 TUSHARE_TOKEN 后 Tushare 作为第二备用源
+    providers = list(fallback_providers)
     if settings.tushare_token and ts is not None:
-        providers.append(
+        providers.insert(
+            1,
             (
                 "tushare",
                 lambda: _call_tushare(
@@ -792,9 +795,8 @@ def fetch_market_index_bars(
                         end_date=pd.to_datetime(end).strftime("%Y%m%d"),
                     )
                 ),
-            )
+            ),
         )
-    providers.extend(fallback_providers)
     failures: list[tuple[str, Exception]] = []
     for provider, fetch in providers:
         try:

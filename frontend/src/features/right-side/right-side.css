@@ -93,3 +93,22 @@
 .rs-empty { padding: 34px 20px; border: 1px dashed #2a3545; border-radius: 12px; background: #0b121b; text-align: center; }
 .rs-empty h3 { margin: 0 0 8px; color: #dbe4ef; font-size: 13px; }
 .rs-empty p { margin: 0 auto; max-width: 720px; color: #647287; font-size: 12px; line-height: 1.8; }
+
+.rsv-panel { display: grid; gap: 12px; padding: 15px 17px; }
+.rsv-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.rsv-head h3 { margin: 0; color: #dbe4ef; font-size: 13px; }
+.rsv-head p, .rsv-note, .rsv-result-note, .rsv-muted { margin: 5px 0 0; color: #647287; font-size: 12px; line-height: 1.7; }
+.rsv-note { margin: 0; }
+.rsv-status { margin: 0; color: #9dc1ee; font-size: 12px; }
+.rsv-error { margin: 0; }
+.rsv-result-note { margin: 0; }
+.rsv-candidates { min-width: 1040px; }
+.rsv-code { margin-left: 5px; color: #647287; font-size: 11px; }
+.rsv-signal { display: inline-block; padding: 3px 7px; border-radius: 999px; font-size: 11px; }
+.rsv-signal.buyable { background: rgba(86, 199, 165, .14); color: #72d4b3; }
+.rsv-signal.watch { background: rgba(201, 163, 92, .14); color: #d8bb84; }
+.rsv-excluded { border: 1px solid #263142; border-radius: 8px; background: #0d141e; color: #9aa8bb; font-size: 12px; }
+.rsv-excluded summary { padding: 10px 12px; cursor: pointer; }
+.rsv-excluded ul { display: grid; gap: 7px; margin: 0; padding: 0 12px 12px; list-style: none; }
+.rsv-excluded li { display: flex; flex-wrap: wrap; gap: 5px 10px; }
+.rsv-excluded li strong { color: #c3cfdd; font-weight: 600; }
