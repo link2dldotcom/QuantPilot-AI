@@ -181,6 +181,66 @@ def strategy_pool(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/strategy-pool-compare")
+def strategy_pool_compare(
+    strategies: str = Query(..., min_length=1, description="逗号分隔的策略键"),
+    db: Session = Depends(get_db),
+):
+    keys: list[str] = []
+    for raw in strategies.split(","):
+        key = raw.strip()
+        if key and key not in keys:
+            keys.append(key)
+    if not keys:
+        raise HTTPException(status_code=400, detail="至少选择一个策略")
+    if len(keys) > 8:
+        raise HTTPException(status_code=400, detail="一次最多对比 8 个策略")
+
+    per_strategy = {}
+    for key in keys:
+        try:
+            per_strategy[key] = screen_strategy_pool(db, strategy=key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    stocks: dict[str, dict] = {}
+    for key, result in per_strategy.items():
+        for row in result["stocks"]:
+            symbol = row["symbol"]
+            item = stocks.get(symbol)
+            if item is None:
+                item = {
+                    "symbol": symbol,
+                    "name": row.get("name"),
+                    "group": row.get("group"),
+                    "entries": {},
+                }
+                stocks[symbol] = item
+            item["entries"][key] = {
+                "status": row.get("status"),
+                "action": row.get("action"),
+                "title": row.get("title"),
+                "trade_date": row.get("trade_date"),
+                "close": row.get("close"),
+                "message": row.get("message"),
+            }
+
+    return {
+        "strategies": keys,
+        "totals": {
+            key: {
+                "total_count": result["total_count"],
+                "screened_count": result["screened_count"],
+                "unavailable_count": result["unavailable_count"],
+                "action_counts": result["action_counts"],
+            }
+            for key, result in per_strategy.items()
+        },
+        "stock_count": len(stocks),
+        "stocks": list(stocks.values()),
+    }
+
+
 @app.get("/api/active-sector-top-stocks", include_in_schema=False)
 @app.get("/api/industry-rotation-review")
 def industry_rotation_review():

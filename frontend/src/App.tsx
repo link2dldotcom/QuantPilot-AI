@@ -10,6 +10,17 @@ const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi',
 type DailyStrategy = (typeof DAILY_STRATEGIES)[number]
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
 const MAX_BATCH_SYNC = 10
+const STRATEGY_LABELS: Record<DailyStrategy, string> = {
+  score_threshold: '多因子评分策略',
+  oversold_rebound: '量价共振超跌反弹',
+  boll_kdj_rsi: '布林KDJ RSI共振',
+  long_term_trend: '长期趋势六因子',
+  candlestick_pattern: 'K线形态口诀',
+  right_side_pullback: '右侧突破缩量回踩',
+  left_side_reversion: '左侧超跌金字塔',
+  low_position_surge: '低位放量启动',
+  volume_turnover_ma: '量比换手均线',
+}
 
 type BusyAction = 'refresh' | 'scan' | 'sync' | 'sync-batch' | 'strategy-pool' | 'industry-rotation' | 'industry-rotation-export' | 'market-review' | 'board-stocks' | 'backtest' | 'backtest-recommend' | 'backtest-export' | 'overview-analysis' | 'save-stock' | 'delete-stock' | null
 
@@ -323,6 +334,29 @@ type StrategyPoolResult = {
   unavailable_count: number
   action_counts: Record<string, number>
   stocks: StrategyPoolStock[]
+}
+
+type StrategyCompareEntry = {
+  status: string
+  action: string | null
+  title: string | null
+  trade_date?: string | null
+  close?: number | null
+  message?: string | null
+}
+
+type StrategyCompareStock = {
+  symbol: string
+  name: string | null
+  group: string
+  entries: Record<string, StrategyCompareEntry | null>
+}
+
+type StrategyCompareResult = {
+  strategies: string[]
+  totals: Record<string, { total_count: number; screened_count: number; unavailable_count: number; action_counts: Record<string, number> }>
+  stock_count: number
+  stocks: StrategyCompareStock[]
 }
 
 type SyncResult = {
@@ -2742,6 +2776,140 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
   )
 }
 
+function StrategyComparePanel() {
+  const [selected, setSelected] = useState<string[]>(['volume_turnover_ma', 'candlestick_pattern'])
+  const [target, setTarget] = useState<'buy' | 'sell'>('buy')
+  const [onlyMatched, setOnlyMatched] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [result, setResult] = useState<StrategyCompareResult | null>(null)
+
+  function toggleStrategy(key: string) {
+    setSelected((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key])
+  }
+
+  function hitCount(stock: StrategyCompareStock): number {
+    return selected.filter((key) => stock.entries[key]?.action === target).length
+  }
+
+  async function runCompare() {
+    if (selected.length < 2) { setError('至少勾选 2 个策略才能取交集'); return }
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const data = await request<StrategyCompareResult>(`/api/strategy-pool-compare?strategies=${encodeURIComponent(selected.join(','))}`)
+      setResult(data)
+      const matched = data.stocks.filter((stock) => selected.every((key) => stock.entries[key]?.action === target)).length
+      setNotice(`对比完成：${data.stock_count} 只股票中，${selected.length} 个策略同时给出「${target === 'buy' ? '买入' : '卖出'}」的有 ${matched} 只`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '策略对比失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const visibleStocks = (result?.stocks ?? [])
+    .filter((stock) => !onlyMatched || selected.every((key) => stock.entries[key]?.action === target))
+    .sort((left, right) => hitCount(right) - hitCount(left) || left.symbol.localeCompare(right.symbol))
+
+  function escapeCsv(value: string | number | null | undefined): string {
+    const text = value === null || value === undefined ? '' : String(value)
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  }
+
+  function downloadCsv() {
+    if (!result || visibleStocks.length === 0) return
+    const rows: (string | number)[][] = [
+      ['股票代码', '股票名称', '分组', '命中数', '比较操作', ...selected.map((key) => STRATEGY_LABELS[key as DailyStrategy] ?? key)],
+    ]
+    for (const stock of visibleStocks) {
+      rows.push([
+        stock.symbol,
+        stock.name ?? '',
+        stock.group === 'holding' ? '持仓' : '自选',
+        `${hitCount(stock)}/${selected.length}`,
+        target === 'buy' ? '买入' : '卖出',
+        ...selected.map((key) => {
+          const entry = stock.entries[key]
+          if (!entry || entry.status !== 'ok') {
+            return entry?.status === 'insufficient_data' ? '数据不足' : '分析失败'
+          }
+          return `${adviceActionLabel(entry.action ?? undefined)}｜${entry.title ?? ''}`
+        }),
+      ])
+    }
+    const csv = '\uFEFF' + rows.map((row) => row.map(escapeCsv).join(',')).join('\r\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `strategy-compare-${selected.join('-')}-${target === 'buy' ? 'buy' : 'sell'}-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <section className="panel strategy-compare-panel">
+      <PanelHeading
+        title="多策略交集对比"
+        subtitle="勾选多个策略同时运行，按买入/卖出取交集；每个策略都独立按本地最新日线计算"
+        action={result ? <button className="button button-ghost button-small" onClick={downloadCsv} disabled={visibleStocks.length === 0}><Icon name="download" />下载 CSV</button> : undefined}
+      />
+      <div className="compare-controls">
+        <div className="compare-options">
+          {DAILY_STRATEGIES.map((key) => (
+            <label key={key} className={`compare-chip ${selected.includes(key) ? 'active' : ''}`}>
+              <input type="checkbox" checked={selected.includes(key)} onChange={() => toggleStrategy(key)} />
+              {STRATEGY_LABELS[key]}
+            </label>
+          ))}
+        </div>
+        <div className="compare-actions">
+          <label className="pool-filter">比较操作<select value={target} onChange={(event) => setTarget(event.target.value as 'buy' | 'sell')}><option value="buy">买入</option><option value="sell">卖出</option></select></label>
+          <label className="compare-chip"><input type="checkbox" checked={onlyMatched} onChange={(event) => setOnlyMatched(event.target.checked)} />仅显示交集</label>
+          <button className="button button-primary" onClick={runCompare} disabled={busy}>{busy ? '对比中…' : '运行交集对比'}</button>
+        </div>
+      </div>
+      {error && <div className="notice notice-error" role="alert"><strong>对比未完成</strong><span>{error}</span><button onClick={() => setError('')} aria-label="关闭错误">×</button></div>}
+      {notice && <div className="notice notice-success" role="status"><strong>对比结果</strong><span>{notice}</span></div>}
+      {result ? (
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead><tr><th>股票</th><th>分组</th><th>命中数</th>{selected.map((key) => <th key={key}>{STRATEGY_LABELS[key as DailyStrategy] ?? key}</th>)}</tr></thead>
+            <tbody>
+              {visibleStocks.map((stock) => (
+                <tr key={stock.symbol}>
+                  <td><strong>{stock.symbol}</strong> {stock.name ?? '—'}</td>
+                  <td><span className="group-pill">{stock.group === 'holding' ? '持仓' : '自选'}</span></td>
+                  <td>{hitCount(stock)}/{selected.length}</td>
+                  {selected.map((key) => {
+                    const entry = stock.entries[key]
+                    if (!entry || entry.status !== 'ok') {
+                      return <td key={key}><span className={`pool-status ${entry?.status ?? 'error'}`}>{entry?.status === 'insufficient_data' ? '数据不足' : '分析失败'}</span></td>
+                    }
+                    return (
+                      <td key={key}>
+                        <span className={`pool-action action-${entry.action ?? 'wait'}`}>{adviceActionLabel(entry.action ?? undefined)}</span>
+                        {entry.title && <small className="pool-close">{entry.title}</small>}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+              {visibleStocks.length === 0 && <tr><td colSpan={selected.length + 3}><EmptyState title={result.stocks.length === 0 ? '当前没有启用的管理股票' : '没有同时满足的策略'} detail={result.stocks.length === 0 ? '请先在股票管理中添加股票。' : '可减少勾选的策略，或切换比较操作后重新运行。'} /></td></tr>}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="compare-empty">勾选 2 个以上策略后点击「运行交集对比」，交集股票会列在这里，并展示各策略的判断。</div>
+      )}
+      <div className="table-footnote">对比会依次运行所选策略，包含量价共振超跌反弹时需要拉取 60 分钟数据，耗时会明显增加。</div>
+    </section>
+  )
+}
+
 function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThreshold, managedStockCount, busy, onStrategyChange, onEntryScoreThresholdChange, onExitScoreThresholdChange, onRun, onSelectStock }: {
   result: StrategyPoolResult | null
   strategy: DailyStrategy
@@ -2785,6 +2953,8 @@ function StrategyPoolView({ result, strategy, entryScoreThreshold, exitScoreThre
           <button className="button button-primary" onClick={onRun} disabled={busy || managedStockCount === 0}><Icon name="scan" />{busy ? '筛选中…' : '运行策略筛选'}</button>
         </div>
       </section>
+
+      <StrategyComparePanel />
 
       {result ? (
         <>

@@ -190,7 +190,7 @@
 .data-table th.sortable button { display: inline-flex; align-items: center; height: 33px; padding: 0 11px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 9.2px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .data-table th.sortable button:hover { color: #b7aaf5; }
 .data-table th.sortable[aria-sort="ascending"] button, .data-table th.sortable[aria-sort="descending"] button { color: #c3b9fa; }
-.data-table td { height: 48px; padding: 5px 11px; border-top: 1px solid rgba(34, 43, 57, .72); color: #aab5c5; font-size: 10.3px; white-space: nowrap; }
+.data-table td { height: 48px; padding: 5px 11px; border-top: 1px solid rgba(34, 43, 57, .72); color: #aab5c5; font-size: 14px; white-space: nowrap; }
 .data-table tbody tr { transition: background .15s ease; }
 .data-table tbody tr:not(:has(.empty-state)):hover, .data-table tbody tr.row-selected { background: rgba(79, 160, 141, .065); }
 .data-table tbody tr:not(:has(.empty-state)) { cursor: pointer; }
@@ -255,6 +255,14 @@
 .pool-filter { display: flex; align-items: center; gap: 8px; }
 .pool-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .pool-filter select { min-width: 90px; height: 30px; }
+.strategy-compare-panel { margin-top: 16px; }
+.compare-controls { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 14px 16px 4px; }
+.compare-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.compare-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.compare-chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 1px solid #2a3545; border-radius: 999px; background: #0d141e; color: #8b97aa; font-size: 10.5px; cursor: pointer; transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.compare-chip input { accent-color: #3b82f6; }
+.compare-chip.active { border-color: #3b82f6; background: rgba(59, 130, 246, .14); color: #dbe4ef; }
+.compare-empty { padding: 18px 16px; color: #647287; font-size: 10.5px; line-height: 1.7; }
 .research-mode-tabs { display: inline-flex; gap: 4px; margin-top: 9px; padding: 3px; border: 1px solid #1f2937; border-radius: 8px; background: #0b121b; }
 .research-mode-tabs button { padding: 5px 12px; border: 0; border-radius: 6px; background: transparent; color: #647287; font: inherit; font-size: 10px; cursor: pointer; transition: background .15s ease, color .15s ease; }
 .research-mode-tabs button:hover { color: #aab6c6; }
