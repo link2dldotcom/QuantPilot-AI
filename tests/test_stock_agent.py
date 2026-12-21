@@ -118,6 +118,8 @@ def test_build_stock_context_includes_strategy_results(db_session):
     assert context["score"] is not None
     assert context["long_term"] is not None
     assert context["candlestick"] is not None
+    assert context["volume_turnover"] is not None
+    assert context["volume_turnover"]["stage_name"]
     assert set(context["strategy_advice"]) == {
         "oversold_rebound",
         "boll_kdj_rsi",
@@ -147,6 +149,9 @@ def test_format_context_markdown_declares_units(db_session):
     assert "## 量价共振超跌反弹策略" in markdown
     assert "## 布林KDJ RSI共振策略" in markdown
     assert "## 多周期共振交易策略" in markdown
+    assert "## 量比 + 换手率 + 均线（九阶段口诀）" in markdown
+    assert "阶段判定" in markdown
+    assert "均线：" in markdown
     assert "60分钟" in markdown
     assert "条件检查" in markdown
     assert "600000" in markdown

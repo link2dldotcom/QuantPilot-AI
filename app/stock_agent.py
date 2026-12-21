@@ -14,6 +14,7 @@ from app.long_term_strategy import analyze_long_term
 from app.models import Stock
 from app.repository import load_bars
 from app.scoring import score_latest
+from app.volume_turnover_ma_strategy import analyze_volume_turnover_ma
 
 SCORE_SIGNAL_LABELS = {
     "strong_watch": "强势观察",
@@ -46,6 +47,7 @@ SYSTEM_PROMPT = (
     "输出请包含四部分：1) 结论摘要（趋势、信号、风险）；2) 关键依据；"
     "3) 多空情景与各自的触发条件；4) 风险提示。"
     "“关键依据”必须先给出综合依据总结，覆盖六因子评分、中长期趋势、K线形态、量价关系、"
+    "量比换手均线九阶段（阶段名、量比、相对换手、均线排列）、"
     "多周期共振交易及数据提示，引用具体数值与单位；必须单独解读日线量比与换手率，"
     "比较日线量比与此前5个交易日均量、换手率与自身20日均值的相对关系，并结合价格方向；"
     "成交量和换手率不等同于资金净流入，不能单独作为买卖结论。随后再包含三个子段落，分别以"
@@ -174,6 +176,16 @@ def build_stock_context(db: Session, symbol: str) -> dict[str, Any]:
     except ValueError as exc:
         warnings.append(f"K线形态分析不可用：{exc}")
 
+    volume_turnover = None
+    try:
+        volume_turnover = analyze_volume_turnover_ma(
+            bars,
+            symbol=symbol,
+            position_quantity=stock.quantity if stock else 0,
+        )
+    except ValueError as exc:
+        warnings.append(f"量比换手均线分析不可用：{exc}")
+
     strategy_advice: dict[str, Any] = {}
     for key, label in (
         ("oversold_rebound", "量价共振超跌反弹"),
@@ -203,9 +215,17 @@ def build_stock_context(db: Session, symbol: str) -> dict[str, Any]:
         "score": score,
         "long_term": long_term,
         "candlestick": candlestick,
+        "volume_turnover": volume_turnover,
         "strategy_advice": strategy_advice,
         "warnings": warnings,
     }
+
+
+def _check_passed(analysis: dict[str, Any], name: str) -> bool:
+    for check in analysis.get("checks") or []:
+        if check.get("name") == name:
+            return bool(check.get("passed"))
+    return False
 
 
 def _format_position(position: dict[str, Any] | None) -> list[str]:
@@ -299,6 +319,42 @@ def format_context_markdown(context: dict[str, Any]) -> str:
         "- 换手率表示成交量相对流通股本的比例；结合相对20日均值观察。相对换手抬升且价格走强，说明交易参与增加；放大而价格走弱，需警惕分歧或抛压。",
         "- 组合判断口诀：先看价格方向，再看量能和换手是否同向确认；两项指标不能证明资金净流入，也不能脱离趋势、位置和策略条件独立给出买卖结论。",
     ]
+
+    lines += ["", "## 量比 + 换手率 + 均线（九阶段口诀）"]
+    volume_turnover = context.get("volume_turnover")
+    if volume_turnover:
+        signal = volume_turnover["signal"]
+        metrics = volume_turnover["metrics"]
+        alignment = "多头排列" if _check_passed(volume_turnover, "均线多头排列") else (
+            "空头排列" if _check_passed(volume_turnover, "均线空头排列") else "均线未成多头/空头排列"
+        )
+        breakout = "是" if _check_passed(volume_turnover, "突破前20日高点") else "否"
+        position_pct = metrics.get("position_from_low")
+        premium_pct = metrics.get("premium_ma20")
+        lines += [
+            f"- 阶段判定：{volume_turnover['stage_name']}（{volume_turnover['stage_mnemonic']}）",
+            f"- 操作建议：{ACTION_LABELS.get(signal['action'], signal['action'])} · {signal['title']}",
+            f"- 量比（当日成交量/此前5日均量）：{_fmt(metrics.get('volume_ratio'), 2, ' 倍')}；"
+            f"换手率 {_fmt(metrics.get('turnover_rate'), 2, '%')}"
+            f"（相对20日均换手 {_fmt(metrics.get('turnover_relative'), 2, ' 倍')}）",
+            f"- 均线：MA5 {_fmt(metrics.get('ma5'), 2, ' 元')} / MA10 {_fmt(metrics.get('ma10'), 2, ' 元')}"
+            f" / MA20 {_fmt(metrics.get('ma20'), 2, ' 元')} / MA55 {_fmt(metrics.get('ma55'), 2, ' 元')}；"
+            f"{alignment}",
+            f"- 位置：距60日低点 {_fmt(None if position_pct is None else position_pct * 100, 1, '%')}；"
+            f"相对MA20乖离 {_fmt(None if premium_pct is None else premium_pct * 100, 1, '%')}；"
+            f"突破前20日高点：{breakout}",
+        ]
+        if volume_turnover.get("suggested_quantity"):
+            lines.append(
+                f"- 参考买入数量（20%仓位）：{_fmt(volume_turnover['suggested_quantity'], 0, ' 股')}"
+            )
+        lines.append(f"- 说明：{signal['detail']}")
+        lines.append(
+            "- 口诀提示：上涨看量增、回调看量缩；突破看换手、趋势看均线；"
+            "低位放量看启动、高位放量防风险。"
+        )
+    else:
+        lines.append("- 量比换手均线分析不可用（需要至少 60 根日线）。")
 
     score = context.get("score")
     lines += ["", "## 六因子评分（0-100分）"]

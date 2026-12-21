@@ -145,8 +145,12 @@ def _classify_stage(metrics: dict) -> str:
         and close > ma20
     ):
         return "volume_up"
-    # 4. 趋势延续：多头排列（或短期均线多头）且 MA20 向上
-    if ma20_slope is not None and ma20_slope > 0:
+    # 4. 趋势延续：多头排列（或短期均线多头）且 MA20 向上，当日未出现放量下杀
+    if (
+        (change_pct is None or change_pct > -3)
+        and ma20_slope is not None
+        and ma20_slope > 0
+    ):
         short_bullish = (
             ma5 is not None
             and ma10 is not None
@@ -256,6 +260,8 @@ def analyze_volume_turnover_ma(
     }
     stage = _classify_stage(metrics)
     stage_name, stage_mnemonic = STAGES[stage]
+    if stage == "trend_continue" and not bullish_ma:
+        stage_mnemonic = "短期均线多头（MA5>MA10>MA20），MA55 尚未形成支撑"
     action, signal_title = _stage_action(stage, position_quantity)
     suggested_quantity = 0
     if action == "buy_watch":
