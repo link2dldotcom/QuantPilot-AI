@@ -9,7 +9,7 @@ type View = 'overview' | 'scan' | 'strategy-pool' | 'industry-rotation' | 'marke
 const DAILY_STRATEGIES = ['score_threshold', 'oversold_rebound', 'boll_kdj_rsi', 'long_term_trend', 'candlestick_pattern', 'right_side_pullback', 'left_side_reversion', 'low_position_surge', 'volume_turnover_ma'] as const
 type DailyStrategy = (typeof DAILY_STRATEGIES)[number]
 type BacktestStrategy = 'score_threshold' | 'oversold_rebound' | 'boll_kdj_rsi' | 'ashare_mtf'
-const MAX_BATCH_SYNC = 10
+const MAX_BATCH_SYNC = 20
 const STRATEGY_LABELS: Record<DailyStrategy, string> = {
   score_threshold: '多因子评分策略',
   oversold_rebound: '量价共振超跌反弹',
@@ -2693,6 +2693,14 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
     if (succeeded) setBatchSelection([])
   }
 
+  const topSelection = sortedResults.slice(0, limit).map((result) => result.symbol).slice(0, MAX_BATCH_SYNC)
+  const topSelectCount = Math.min(limit ?? sortedResults.length, MAX_BATCH_SYNC)
+  const topAllSelected = topSelection.length > 0 && topSelection.every((symbol) => batchSelection.includes(symbol))
+
+  const toggleSelectTop = () => {
+    setBatchSelection(topAllSelected ? [] : topSelection.slice())
+  }
+
   return (
     <section className="panel scan-panel">
       <PanelHeading
@@ -2727,7 +2735,19 @@ function ScanTable({ results, selectedSymbol, onSelect, onViewAll, expanded = fa
       <div className="table-scroll">
         <table className="data-table">
           <thead><tr>
-            {onBatchSync && <th className="scan-select-cell">选</th>}
+            {onBatchSync && (
+              <th className="scan-select-cell">
+                <input
+                  type="checkbox"
+                  checked={topAllSelected}
+                  disabled={batchBusy || topSelection.length === 0}
+                  onChange={toggleSelectTop}
+                  aria-label={`全选前 ${topSelectCount} 只股票`}
+                  title={`一键勾选列表前 ${topSelectCount} 只`}
+                />
+                <span className="scan-select-label">选</span>
+              </th>
+            )}
             <th>股票</th>
             <th aria-sort={scoreSort === 'asc' ? 'ascending' : 'descending'}>
               <button
@@ -3377,7 +3397,7 @@ function StrategyChartPanel({ analysis, mode }: { analysis: StrategyAnalysis; mo
         title={isTrend ? '分析结论与走势草图' : '日K与形态颈线'}
         subtitle={isTrend
           ? `最近 ${points.length} 根日线 · 虚线为形态颈线，折线为已识别形态轮廓，三角标记为已确认 Pivot`
-          : `最近 ${points.length} 根日线 · 阳线绿/阴线红为日K实体，虚线为形态颈线，圆点为形态确认日`}
+          : `最近 ${points.length} 根日线 · 阳线红/阴线绿为日K实体，虚线为形态颈线，圆点为形态确认日`}
       />
       <div className="long-term-chart-summary">
         <div>

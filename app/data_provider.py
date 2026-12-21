@@ -1285,41 +1285,6 @@ def fetch_board_stocks(board: str) -> list[dict]:
     )
 
 
-def _fetch_chip_concentration(symbol: str) -> tuple[pd.DataFrame, list[str]]:
-    """东方财富筹码集中度（70%）；失败返回空表，由调用方决定是否本地估算。"""
-    notes: list[str] = []
-    try:
-        chip = _call_eastmoney(
-            lambda: ak.stock_cyq_em(
-                symbol=symbol,
-                adjust=settings.akshare_adjust,
-            )
-        )
-        if chip is None or chip.empty:
-            return pd.DataFrame(), ["筹码集中度接口未返回数据"]
-        required = {"日期", "70集中度"}
-        missing = required.difference(chip.columns)
-        if missing:
-            return pd.DataFrame(), [f"筹码集中度响应缺少字段: {sorted(missing)}"]
-        chip_data = chip[["日期", "70集中度"]].rename(
-            columns={"日期": "trade_date", "70集中度": "chip_concentration_70"}
-        )
-        chip_data["trade_date"] = pd.to_datetime(
-            chip_data["trade_date"], errors="coerce"
-        ).dt.date
-        chip_data["chip_concentration_70"] = pd.to_numeric(
-            chip_data["chip_concentration_70"], errors="coerce"
-        )
-        chip_data = chip_data.dropna(subset=["trade_date"])
-        if chip_data["chip_concentration_70"].notna().sum() < 6:
-            notes.append("筹码集中度有效历史不足6个交易日")
-        return chip_data, notes
-    except EastmoneyCircuitOpenError:
-        return pd.DataFrame(), ["东方财富疑似触发限流"]
-    except Exception as exc:
-        return pd.DataFrame(), [f"筹码集中度接口失败: {exc}"]
-
-
 def _fetch_fund_flow(symbol: str) -> tuple[pd.DataFrame, list[str]]:
     """东方财富个股主力资金流；失败返回空表，由调用方决定是否本地估算。"""
     market = "sh" if symbol.startswith("6") else "bj" if symbol.startswith(("4", "8", "9")) else "sz"
@@ -1360,10 +1325,10 @@ def _fetch_fund_flow(symbol: str) -> tuple[pd.DataFrame, list[str]]:
 
 
 def estimate_chip_concentration_70(bars: pd.DataFrame, window: int = 60) -> pd.DataFrame:
-    """本地估算 70% 筹码集中度：近 window 日成交量加权价格分布的 70% 区间。
+    """本地计算 70% 筹码集中度：近 window 日成交量加权价格分布的 70% 区间。
 
     集中度 = (P85 - P15) / (P85 + P15)，与东方财富 70集中度的取值口径一致（小数）。
-    仅在东方财富不可用时作为兜底，数据会被标记为估算值。
+    全部由本地日线计算，不依赖外部接口，保证每只股票都能取到该因子。
     """
     required = {"trade_date", "high", "low", "close", "volume"}
     if bars is None or bars.empty or not required.issubset(bars.columns):
@@ -1431,21 +1396,15 @@ def fetch_supplemental_factors(
 ) -> tuple[pd.DataFrame, list[str]]:
     """获取筹码集中度与主力资金流。
 
-    优先东方财富；接口不可用（如限流）且有日线时，用本地估算兜底，
-    保证扫描覆盖率不被补充数据拖累，并在提示中明确标注「估算」。
+    筹码集中度直接由本地日线按近 60 日成交量加权价格分布计算，不依赖任何外部接口；
+    主力资金优先东方财富，接口不可用（如限流）且有日线时用本地估算兜底。
     """
     data = pd.DataFrame(columns=["trade_date"])
     errors: list[str] = []
 
-    chip, chip_notes = _fetch_chip_concentration(symbol)
+    chip = estimate_chip_concentration_70(bars) if bars is not None else pd.DataFrame()
     if chip.empty:
-        chip = estimate_chip_concentration_70(bars) if bars is not None else pd.DataFrame()
-        if chip.empty:
-            errors.extend(chip_notes)
-        else:
-            errors.append("筹码集中度：东方财富不可用，已使用本地估算（近60日成交量加权价格分布）")
-    else:
-        errors.extend(chip_notes)
+        errors.append("筹码集中度：日线不足 20 根，暂无法计算")
 
     flow, flow_notes = _fetch_fund_flow(symbol)
     if flow.empty:

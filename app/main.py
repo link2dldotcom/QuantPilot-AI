@@ -148,6 +148,7 @@ def sync_data(
             or market_index_sync["status"] == "partial"
         ):
             result["status"] = "partial"
+        result["warnings"] = list(dict.fromkeys(result.get("warnings", [])))
     return results
 
 

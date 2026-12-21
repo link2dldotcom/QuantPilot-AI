@@ -36,36 +36,35 @@ def _estimate_bars(days: int = 80) -> pd.DataFrame:
     })
 
 
-def test_fetch_supplemental_factors_normalizes_and_joins_api_data(monkeypatch):
+def test_fetch_supplemental_factors_computes_chip_from_local_bars(monkeypatch):
     observed = {}
-    dates = pd.date_range("2025-01-02", periods=6).strftime("%Y-%m-%d").tolist()
-
-    def fake_chip(**kwargs):
-        observed["chip"] = kwargs
-        return pd.DataFrame(
-            {"日期": dates, "70集中度": ["0.12"] * 6}
-        )
+    dates = pd.date_range("2025-01-02", periods=5).strftime("%Y-%m-%d").tolist()
 
     def fake_flow(**kwargs):
         observed["flow"] = kwargs
         return pd.DataFrame(
-            {"日期": dates[:5], "主力净流入-净额": ["1000"] * 5}
+            {"日期": dates, "主力净流入-净额": ["1000"] * 5}
         )
 
-    monkeypatch.setattr(data_provider.ak, "stock_cyq_em", fake_chip)
+    def forbidden_chip(**kwargs):  # noqa: ARG001 - 显式禁止再请求东财筹码接口
+        raise AssertionError("筹码集中度不应再请求东方财富")
+
+    monkeypatch.setattr(data_provider.ak, "stock_cyq_em", forbidden_chip)
     monkeypatch.setattr(
         data_provider.ak, "stock_fund_flow_individual_hist_em", fake_flow
     )
 
-    result, errors = data_provider.fetch_supplemental_factors("300043")
+    bars = _estimate_bars()
+    result, errors = data_provider.fetch_supplemental_factors(
+        "300043", bars=bars
+    )
 
     assert errors == []
-    assert observed["chip"]["symbol"] == "300043"
     assert observed["flow"] == {"symbol": "300043", "market": "sz"}
-    assert result.iloc[0]["trade_date"] == pd.Timestamp("2025-01-02").date()
-    assert result.iloc[0]["chip_concentration_70"] == 0.12
-    assert result.iloc[0]["main_net_inflow"] == 1000
-    assert len(result) == 6
+    assert {"trade_date", "chip_concentration_70", "main_net_inflow"}.issubset(result.columns)
+    assert result["chip_concentration_70"].notna().any()
+    assert result["chip_concentration_70"].dropna().between(0, 1).all()
+    assert result["main_net_inflow"].notna().any()
 
 
 def test_fetch_supplemental_factors_falls_back_to_local_estimates(monkeypatch):
@@ -82,8 +81,20 @@ def test_fetch_supplemental_factors_falls_back_to_local_estimates(monkeypatch):
     assert result["chip_concentration_70"].notna().sum() >= 5
     assert result["main_net_inflow"].notna().sum() >= 5
     assert result["chip_concentration_70"].dropna().between(0, 1).all()
-    assert any("筹码集中度：东方财富不可用，已使用本地估算" in item for item in warnings)
+    assert not any("筹码集中度" in item and "东方财富" in item for item in warnings)
     assert any("主力资金：东方财富不可用，已使用本地估算" in item for item in warnings)
+
+
+def test_fetch_supplemental_factors_reports_missing_bars_for_chip(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise data_provider.EastmoneyCircuitOpenError("东方财富疑似触发限流")
+
+    monkeypatch.setattr(data_provider, "_call_eastmoney", blocked)
+
+    result, warnings = data_provider.fetch_supplemental_factors("300043")
+
+    assert result.empty
+    assert any("筹码集中度：日线不足 20 根" in item for item in warnings)
 
 
 def test_local_estimates_require_ohlcv_columns():

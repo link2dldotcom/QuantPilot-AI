@@ -516,12 +516,12 @@
 .lt-axis-price { fill: #4e5b6d; font-size: 12px; font-variant-numeric: tabular-nums; }
 .lt-k-wick { stroke-width: 1; vector-effect: non-scaling-stroke; }
 .lt-k-body { stroke-width: .8; vector-effect: non-scaling-stroke; }
-.lt-k-up .lt-k-wick { stroke: #4fbf9f; }
-.lt-k-up .lt-k-body { fill: rgba(92, 200, 171, .85); stroke: #4fbf9f; }
-.lt-k-down .lt-k-wick { stroke: #de7a81; }
-.lt-k-down .lt-k-body { fill: rgba(222, 122, 129, .85); stroke: #de7a81; }
-.chart-legend .legend-k-up { background: #5cc8ab; }
-.chart-legend .legend-k-down { background: #de7a81; }
+.lt-k-up .lt-k-wick { stroke: #de7a81; }
+.lt-k-up .lt-k-body { fill: rgba(222, 122, 129, .85); stroke: #de7a81; }
+.lt-k-down .lt-k-wick { stroke: #4fbf9f; }
+.lt-k-down .lt-k-body { fill: rgba(92, 200, 171, .85); stroke: #4fbf9f; }
+.chart-legend .legend-k-up { background: #de7a81; }
+.chart-legend .legend-k-down { background: #5cc8ab; }
 .lt-chart-neckline { stroke-width: 1.2; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
 .lt-chart-neckline.bullish { stroke: #4fbf9f; }
 .lt-chart-neckline.bearish { stroke: #de7a81; }
@@ -561,6 +561,7 @@
 }
 
 .scan-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.scan-select-cell { width: 44px; text-align: center; }
+.scan-select-cell { width: 58px; text-align: center; }
 .scan-select-cell input { width: 14px; height: 14px; margin: 0; cursor: pointer; accent-color: #51b89b; }
 .scan-select-cell input:disabled { cursor: not-allowed; opacity: .45; }
+.scan-select-label { margin-left: 5px; color: #6b788b; font-size: 11px; }
