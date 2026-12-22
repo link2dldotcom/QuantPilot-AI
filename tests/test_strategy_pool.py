@@ -65,6 +65,36 @@ def test_strategy_pool_returns_latest_advice_and_isolates_insufficient_data(
     assert result["stocks"][1]["status"] == "insufficient_data"
 
 
+def test_score_strategy_pool_keeps_overheated_advice_from_backtest(monkeypatch):
+    stocks = [
+        SimpleNamespace(symbol="600001", name="过热股", group="watchlist", quantity=0),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+
+    def fake_backtest(db, symbol, **kwargs):
+        return {
+            "today_advice": {
+                "signal_date": "2026-12-21",
+                "action": "wait",
+                "title": "过热过滤·观察不买入",
+                "detail": "最新总分 80.0/100，达到买入阈值 65；过热过滤：乖离 46.2%，短线透支。",
+                "suggested_quantity": 0,
+                "score": 80,
+            },
+            "chart_data": [{"close": 10.5}],
+        }
+
+    monkeypatch.setattr(services, "backtest_symbol", fake_backtest)
+
+    result = services.screen_strategy_pool(None, strategy="score_threshold")
+    row = result["stocks"][0]
+
+    assert row["action"] == "wait"
+    assert row["title"] == "过热过滤·观察不买入"
+    assert row["suggested_quantity"] == 0
+    assert "过热过滤" in row["detail"]
+
+
 def test_score_strategy_pool_validates_score_thresholds():
     with pytest.raises(ValueError, match="less than"):
         services.screen_strategy_pool(

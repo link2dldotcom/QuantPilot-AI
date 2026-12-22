@@ -4,6 +4,7 @@ import pandas as pd
 
 from app.indicators import add_indicators
 from app.market_filter import add_market_buy_filter, market_filter_check
+from app.overheat import evaluate_overheat_from_bars
 from app.scoring import score_latest
 
 
@@ -207,6 +208,7 @@ def backtest_bars(
         latest_score_result.get("factor_scores", {}),
         latest_score_result.get("factor_details", {}),
         market_filter_check(data.iloc[-1]),
+        overheat=evaluate_overheat_from_bars(data),
     )
 
     return {
@@ -384,6 +386,7 @@ def _score_today_advice(
     factor_scores: dict[str, float],
     factor_details: dict[str, str],
     market_check: dict,
+    overheat: dict | None = None,
 ) -> dict:
     if position_quantity > 0 and score < exit_threshold:
         action, title = "sell", "评分触发卖出"
@@ -400,6 +403,11 @@ def _score_today_advice(
     else:
         action, title = "wait", "暂不建议开仓"
         quantity = 0
+
+    overheat_note = ""
+    if action == "buy" and overheat and overheat.get("overheated"):
+        action, title, quantity = "wait", "过热过滤·观察不买入", 0
+        overheat_note = "过热过滤：" + "；".join(overheat["hits"]) + "，短线透支。"
 
     factor_labels = {
         "trend": "趋势（权重25%）",
@@ -437,6 +445,11 @@ def _score_today_advice(
         detail = (
             f"最新总分{score:.1f}/100，未低于卖出阈值{exit_threshold}；"
             f"{holding_description}，暂未触发策略卖出条件。"
+        )
+    elif overheat_note:
+        detail = (
+            f"最新总分{score:.1f}/100，达到买入阈值{entry_threshold}；"
+            f"{holding_description}，{overheat_note}按规则降级为观察不买入。"
         )
     elif action == "buy":
         detail = (

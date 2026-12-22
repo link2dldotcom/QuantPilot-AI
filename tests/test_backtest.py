@@ -225,3 +225,88 @@ def test_score_strategy_today_advice_considers_managed_position():
     )
     assert blocked_entry["action"] == "wait"
     assert blocked_entry["title"] == "大盘过滤未通过，暂停买入"
+
+
+def test_today_advice_downgrades_buy_when_overheated():
+    factor_scores = {"trend": 20.0}
+    factor_details = {"trend": "均线多头"}
+    market_check = {
+        "name": "大盘过滤：上证综指",
+        "passed": True,
+        "description": "指数条件满足",
+    }
+    advice = _score_today_advice(
+        80,
+        65,
+        50,
+        0,
+        "2025-01-01",
+        factor_scores,
+        factor_details,
+        market_check,
+        overheat={
+            "overheated": True,
+            "hits": [
+                "相对 MA20 乖离 46.2%（阈值 20%）",
+                "换手 3.18 倍 20 日均换手（阈值 1.6 倍）",
+                "5 日均量 2.54 倍 20 日均量（阈值 1.2 倍）",
+            ],
+        },
+    )
+    assert advice["action"] == "wait"
+    assert advice["title"] == "过热过滤·观察不买入"
+    assert advice["suggested_quantity"] == 0
+    assert "过热过滤" in advice["detail"]
+    assert len(advice["checks"]) == 8
+
+    normal = _score_today_advice(
+        80,
+        65,
+        50,
+        0,
+        "2025-01-01",
+        factor_scores,
+        factor_details,
+        market_check,
+        overheat={"overheated": False, "hits": []},
+    )
+    assert normal["action"] == "buy"
+
+
+def test_backtest_today_advice_applies_overheat_filter(monkeypatch):
+    rows = 70
+    closes = [10.0] * 50 + [
+        10.2, 10.4, 10.6, 10.8, 11.0, 11.2, 11.4, 11.6, 11.8, 12.0,
+        12.2, 12.4, 12.6, 12.8, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0,
+    ]
+    volumes = [1_000_000.0] * (rows - 5) + [3_000_000.0] * 5
+    turnovers = [2.0] * (rows - 5) + [8.0] * 5
+    frame = pd.DataFrame(
+        {
+            "trade_date": pd.date_range("2025-01-01", periods=rows).date,
+            "open": [price * 0.999 for price in closes],
+            "high": [price * 1.01 for price in closes],
+            "low": [price * 0.99 for price in closes],
+            "close": closes,
+            "volume": volumes,
+            "turnover_rate": turnovers,
+        }
+    )
+    monkeypatch.setattr(backtest_module, "score_latest", lambda history: {
+        "total_score": 80.0,
+        "factor_scores": {"trend": 20.0},
+        "factor_details": {"trend": "均线多头"},
+    })
+
+    result = backtest_bars(
+        frame,
+        market_index_bars=_market_index_bars(frame),
+        minimum_history_days=60,
+    )
+
+    advice = result["today_advice"]
+    assert advice["action"] == "wait"
+    assert advice["title"] == "过热过滤·观察不买入"
+    assert advice["suggested_quantity"] == 0
+    assert "过热过滤" in advice["detail"]
+

@@ -10,6 +10,7 @@ from __future__ import annotations
 import pandas as pd
 
 from app.indicators import add_indicators
+from app.overheat import evaluate_overheat, volume_5_20_ratio
 
 STRATEGY_NAME = "volume_turnover_ma"
 MIN_BARS = 60
@@ -238,6 +239,7 @@ def analyze_volume_turnover_ma(
     breakout20 = high_20d_prev is not None and close > high_20d_prev
     range20 = _num(last.get("price_range_20d_pct"))
     bullish_ma, bearish_ma, ma_spread = _ma_alignment(last)
+    volume_5_20 = volume_5_20_ratio(data)
 
     metrics = {
         "close": close,
@@ -257,12 +259,21 @@ def analyze_volume_turnover_ma(
         "bullish_ma": bullish_ma,
         "bearish_ma": bearish_ma,
         "ma_spread": ma_spread,
+        "volume_5_20": volume_5_20,
     }
     stage = _classify_stage(metrics)
     stage_name, stage_mnemonic = STAGES[stage]
     if stage == "trend_continue" and not bullish_ma:
         stage_mnemonic = "短期均线多头（MA5>MA10>MA20），MA55 尚未形成支撑"
     action, signal_title = _stage_action(stage, position_quantity)
+    overheat = evaluate_overheat(
+        premium_ma20=premium_ma20,
+        turnover_relative=turnover_relative,
+        volume_5_20=volume_5_20,
+    )
+    if action == "buy_watch" and overheat["overheated"]:
+        action = "wait"
+        signal_title = "过热降温，观察不买入"
     suggested_quantity = 0
     if action == "buy_watch":
         budget = initial_capital * BUDGET_PCT
@@ -283,6 +294,12 @@ def analyze_volume_turnover_ma(
         detail += f"按 20% 仓位计划买入约 {suggested_quantity} 股，跌破 MA20/MA55 或进入高位滞涨时复核。"
     elif action == "sell":
         detail += "先控风险，再谈反弹；不构成投资建议。"
+    if overheat["overheated"]:
+        detail += (
+            "过热过滤："
+            + "；".join(overheat["hits"])
+            + "，短线已透支，降级为观察不买入。"
+        )
 
     return {
         "strategy": STRATEGY_NAME,
@@ -303,12 +320,17 @@ def analyze_volume_turnover_ma(
             {"name": "均线多头排列", "passed": bullish_ma},
             {"name": "均线空头排列", "passed": bearish_ma},
             {"name": "突破前20日高点", "passed": breakout20},
+            {"name": "过热过滤（乖离/换手/量能同时超标）", "passed": not overheat["overheated"], "detail": "；".join(overheat["hits"])},
         ],
         "signal": {
             "action": action,
             "title": signal_title,
             "detail": detail,
             "stage_name": stage_name,
+        },
+        "overheat": {
+            "overheated": overheat["overheated"],
+            "hits": overheat["hits"],
         },
         "suggested_quantity": suggested_quantity,
     }

@@ -47,7 +47,7 @@ def analyze(
 def backtest(
     symbol: str = Query(..., pattern=r"^\d{6}$"),
     initial_capital: float = Query(100_000, gt=0),
-    entry_score: float = Query(70, ge=0, le=100),
+    entry_score: float = Query(60, ge=0, le=100),
     exit_score: float = Query(45, ge=0, le=100),
     risk_pct: float = Query(0.01, gt=0, le=0.1),
     atr_multiple: float = Query(2.0, gt=0, le=10),

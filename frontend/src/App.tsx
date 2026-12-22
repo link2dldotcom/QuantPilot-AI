@@ -3863,8 +3863,8 @@ function LongTermView({
               ? `${targetCode} ${targetName ?? ''} · ${isTrend ? (isIndex ? '大盘指数日线' : '个股日线') : '个股日线'} · ${isTrend ? '月/周/日趋势 + 已确认 Pivot + 六因子评分' : '单/双/三根K线组合 + 经典形态口诀 + 六因子评分'}`
               : '请先在右上角选择标的，或选择大盘指数'}</p>
             <div className="research-mode-tabs" role="tablist" aria-label="研究模式">
-              <button role="tab" aria-selected={isTrend} className={isTrend ? 'active' : ''} onClick={() => setMode('trend')}>中长期趋势</button>
-              <button role="tab" aria-selected={!isTrend} className={!isTrend ? 'active' : ''} onClick={() => setMode('candlestick')}>K线形态口诀</button>
+              <button role="tab" aria-selected={isTrend} className={isTrend ? 'active' : ''} onClick={() => { setMode('trend'); setEntryScore((current) => current === '60' ? '70' : current) }}>中长期趋势</button>
+              <button role="tab" aria-selected={!isTrend} className={!isTrend ? 'active' : ''} onClick={() => { setMode('candlestick'); setEntryScore((current) => current === '70' ? '60' : current) }}>K线形态口诀</button>
             </div>
           </div>
         </div>

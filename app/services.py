@@ -770,11 +770,14 @@ def _volume_turnover_pool_advice(db, stock) -> dict:
     detail = analysis["signal"]["detail"]
     if action == "buy" and analysis["suggested_quantity"] == 0:
         detail += " 当前价高于账户可用资金可买数量，建议先补充资金再执行。"
+    title = f"量比换手均线·{analysis['stage_name']}"
+    if analysis.get("overheat", {}).get("overheated"):
+        title += "（过热过滤）"
     return {
         "trade_date": analysis["as_of_date"],
         "close": round(analysis["close"], 3),
         "action": action,
-        "title": f"量比换手均线·{analysis['stage_name']}",
+        "title": title,
         "detail": detail,
         "suggested_quantity": analysis["suggested_quantity"] if action == "buy" else 0,
         "score": None,

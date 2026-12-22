@@ -51,6 +51,27 @@ def test_volume_breakout_stage_gives_buy_signal():
     assert "放量突破" in analysis["signal"]["detail"]
 
 
+def test_overheat_filter_downgrades_buy_to_watch():
+    closes = (
+        list(np.linspace(10.0, 12.0, 75))
+        + [12.6, 13.3, 14.5, 16.0, 17.5]
+    )
+    volumes = [1_000_000.0] * 75 + [2_500_000.0, 2_500_000.0, 3_000_000.0, 3_500_000.0, 4_000_000.0]
+    turnovers = [2.0] * 75 + [6.0, 7.0, 8.0, 9.0, 10.0]
+
+    analysis = analyze_volume_turnover_ma(_frame(closes, volumes=volumes, turnovers=turnovers))
+
+    assert analysis["overheat"]["overheated"] is True
+    assert analysis["signal"]["action"] == "wait"
+    assert analysis["signal"]["title"] == "过热降温，观察不买入"
+    assert analysis["suggested_quantity"] == 0
+    assert "过热过滤" in analysis["signal"]["detail"]
+    assert any(
+        check["name"].startswith("过热过滤") and check["passed"] is False
+        for check in analysis["checks"]
+    )
+
+
 def test_trend_break_stage_gives_sell_signal():
     closes = list(np.linspace(20.0, 10.5, 79)) + [9.8]
     volumes = [1_000_000.0] * 79 + [2_500_000.0]

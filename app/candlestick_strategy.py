@@ -33,11 +33,15 @@ from app.long_term_strategy import (
     detect_patterns,
 )
 
+from app.overheat import evaluate_overheat_from_bars
+
 STRATEGY_NAME = "candlestick_pattern"
 MIN_DAILY_BARS = 120
 WARMUP_BARS = 60
 CHART_BARS = 120
 PRICE_PATTERN_LOOKBACK = 120
+HOT_TURNOVER_PCT = 25.0
+HOT_TURNOVER_RELATIVE = 2.0
 
 PRICE_MNEMONICS: dict[str, str] = {
     "W底": "双底不破前低，放量突破颈线",
@@ -549,9 +553,10 @@ def derive_signal(
     trends: dict[str, dict[str, Any]],
     row: pd.Series,
     *,
-    entry_score: float = 70,
+    entry_score: float = 60,
     exit_score: float = 45,
     prior_high_5: float | None = None,
+    overheat: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     bullish = [
         pattern for pattern in patterns
@@ -581,23 +586,50 @@ def derive_signal(
         action = "exit"
         title = "退出观察"
         detail = "出现看跌形态或评分走弱，优先控制回撤。"
-    elif up_timeframes >= 1 and (
-        triggered or (factors["total"] >= entry_score and bullish)
-    ):
+    elif triggered or (factors["total"] >= entry_score and bullish):
         action = "buy_watch"
         title = "买入观察"
-        if factors["total"] >= entry_score and bullish:
-            detail = "K线口诀与多周期趋势共振，等待突破或回踩确认后介入。"
-        else:
-            names = "、".join(pattern["name"] for pattern in triggered)
+        names = "、".join(pattern["name"] for pattern in (triggered or bullish))
+        if triggered:
             detail = (
                 f"出现强度≥2的看涨形态（{names}）且收盘站上颈线/近5日高点，"
-                f"按形态触发规则前置买入观察；当前总分 {factors['total']:.0f} 未达 {entry_score:.0f}。"
+                f"按形态突破规则前置买入观察；当前总分 {factors['total']:.0f}"
+                f"（{'达到' if factors['total'] >= entry_score else '未达'} {entry_score:.0f} 入门线）。"
+            )
+        else:
+            detail = (
+                f"看涨形态（{names}）叠加总分 {factors['total']:.0f} 达到 {entry_score:.0f} 入门线，"
+                "列为买入观察，等待突破或回踩确认后介入。"
+            )
+        if up_timeframes == 0:
+            detail += " 当前月/周/日周期趋势均未向上，按形态优先规则不再等待周期确认。"
+        turnover = _num(row.get("turnover_rate"))
+        turnover_relative = None if not overheat else overheat.get("turnover_relative")
+        if overheat and overheat.get("overheated"):
+            action = "hold"
+            title = "过热降温，观察不买入"
+            detail += " 过热过滤：" + "；".join(overheat["hits"]) + "，短线透支，降级为观察不买入。"
+        elif (
+            turnover is not None
+            and turnover > HOT_TURNOVER_PCT
+            and turnover_relative is not None
+            and turnover_relative > HOT_TURNOVER_RELATIVE
+        ):
+            action = "hold"
+            title = "高换手追涨，建议等回踩"
+            pieces = []
+            if turnover is not None:
+                pieces.append(f"当日换手 {turnover:.1f}%")
+            if turnover_relative is not None:
+                pieces.append(f"相对 20 日均换手 {turnover_relative:.2f} 倍")
+            detail += (
+                f" 换手风险提示：{'、'.join(pieces)}，短线筹码交换过快，"
+                "按规则降级为观察，建议等回踩缩量再介入。"
             )
     else:
         action = "hold"
         title = "持有观察"
-        detail = "形态与趋势尚未形成共振，继续跟踪。"
+        detail = "看涨形态未突破颈线/近5日高点，且总分未达入门线，继续跟踪。"
 
     return {
         "action": action,
@@ -680,7 +712,9 @@ def analyze_candlestick(
     recent_highs = data["high"].iloc[max(0, len(data) - 6):len(data) - 1]
     prior_high_5 = float(recent_highs.max()) if len(recent_highs) else None
     signal = derive_signal(
-        factors, patterns, trends, last, prior_high_5=prior_high_5
+        factors, patterns, trends, last,
+        prior_high_5=prior_high_5,
+        overheat=evaluate_overheat_from_bars(bars),
     )
     position = calculate_position(
         data,
@@ -733,7 +767,7 @@ def backtest_candlestick(
     *,
     symbol: str | None = None,
     initial_capital: float = 100_000,
-    entry_score: float = 70,
+    entry_score: float = 60,
     exit_score: float = 45,
     risk_pct: float = 0.01,
     atr_multiple: float = 2.0,
@@ -817,6 +851,7 @@ def backtest_candlestick(
             factors, patterns, trends, row,
             entry_score=entry_score, exit_score=exit_score,
             prior_high_5=float(prior_highs.max()) if len(prior_highs) else None,
+            overheat=evaluate_overheat_from_bars(data.iloc[: index + 1]),
         )
 
         if quantity == 0 and signal["action"] == "buy_watch":
