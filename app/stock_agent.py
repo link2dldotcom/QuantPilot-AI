@@ -7,6 +7,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.bias_strategy import BIAS_SIGNAL_NAMES, analyze_bias
 from app.candlestick_strategy import analyze_candlestick
 from app.indicators import add_indicators
 from app.llm_client import chat
@@ -54,6 +55,10 @@ SYSTEM_PROMPT = (
     "“量价共振超跌反弹策略条件检查：”“布林KDJ RSI共振策略条件检查：”和"
     "“多周期共振交易策略条件检查：”开头，逐条列出每个条件及其【通过】/【未通过】/【未纳入】"
     "状态与数值依据，不得省略、合并或改写条件名。"
+    "当BIAS分析可用时，还必须分别解读BIAS6、BIAS12、BIAS24及BIAS综合评分，"
+    "将BIAS_OVERSOLD、BIAS_PULLBACK、BIAS_DIVERGENCE作为三类独立信号逐项说明；"
+    "明确给出规则动作分类（买入观察、卖出观察、减仓观察或观察）及触发依据；"
+    "不得仅凭BIAS或总分给出最终买入结论，风险收益比待核验时必须明确说明。"
     "所有数值必须带单位：价格用元，成交量用手（1手=100股），百分比用%，量比及相对均值用倍。"
     "回答使用纯文本排版，用“一、”“二、”或数字编号分层，不要使用 #、##、表格或代码块。"
     "不要给出确定性收益承诺，结尾注明“仅供研究参考，不构成投资建议”。"
@@ -186,6 +191,12 @@ def build_stock_context(db: Session, symbol: str) -> dict[str, Any]:
     except ValueError as exc:
         warnings.append(f"量比换手均线分析不可用：{exc}")
 
+    bias = None
+    try:
+        bias = analyze_bias(bars, symbol=symbol)
+    except ValueError as exc:
+        warnings.append(f"BIAS乖离率策略不可用：{exc}")
+
     strategy_advice: dict[str, Any] = {}
     for key, label in (
         ("oversold_rebound", "量价共振超跌反弹"),
@@ -216,6 +227,7 @@ def build_stock_context(db: Session, symbol: str) -> dict[str, Any]:
         "long_term": long_term,
         "candlestick": candlestick,
         "volume_turnover": volume_turnover,
+        "bias": bias,
         "strategy_advice": strategy_advice,
         "warnings": warnings,
     }
@@ -426,6 +438,72 @@ def format_context_markdown(context: dict[str, Any]) -> str:
     else:
         lines.append("- K线形态分析不可用（需要至少 120 根日线）。")
 
+    lines += ["", "## BIAS乖离率策略"]
+    bias = context.get("bias")
+    if bias:
+        indicators = bias["indicators"]
+        score = bias["score"]
+        lines += [
+            f"- 数据截止：{bias['as_of_date']}；BIAS6 {_fmt(indicators.get('bias6'), 2, '%')}；"
+            f"BIAS12 {_fmt(indicators.get('bias12'), 2, '%')}；"
+            f"BIAS24 {_fmt(indicators.get('bias24'), 2, '%')}",
+            f"- 条件触发后的规则动作分类：{bias['summary'].get('action_label', '观察')}；"
+            "买入观察须核验风险收益比，卖出观察须结合实际持仓和交易计划。",
+            f"- 收盘 / MA5 / MA20：{_fmt(indicators.get('close'), 2, ' 元')} / "
+            f"{_fmt(indicators.get('ma5'), 2, ' 元')} / {_fmt(indicators.get('ma20'), 2, ' 元')}；"
+            f"MA20五日斜率 {_fmt(indicators.get('ma20_slope_pct'), 2, '%')}",
+            f"- 综合评分：{_fmt(score.get('total_score'), 1, ' 分')}（{score.get('grade', '未分档')}；"
+            f"可用权重 {_fmt(score.get('available_weight_pct'), 0, '%')}）；"
+            "该评分不能替代硬性风控与风险收益比核验。",
+        ]
+        for key, label in BIAS_SIGNAL_NAMES.items():
+            signal = bias["signals"].get(key) or {}
+            status = {
+                "confirmed": "已确认",
+                "watch": "观察中",
+                "inactive": "未触发",
+            }.get(signal.get("status"), "不可用")
+            lines.append(
+                f"- {key}（{label}）【{status}】"
+                f"动作分类：{signal.get('action_label', '观察')}；"
+                f"{signal.get('reason', '—')}"
+            )
+            for check in signal.get("checks") or []:
+                lines.append(
+                    f"  - {check.get('name', '')}【{_check_status(check.get('passed'))}】"
+                    f"{check.get('detail', '')}"
+                )
+            evidence = signal.get("evidence") or {}
+            first_low = evidence.get("first_low")
+            second_low = evidence.get("second_low")
+            if first_low and second_low:
+                lines.append(
+                    f"  - 已确认波段低点：{first_low['trade_date']} "
+                    f"{_fmt(first_low.get('price'), 3, ' 元')} / "
+                    f"BIAS {_fmt(first_low.get('bias'), 2, '%')}；"
+                    f"{second_low['trade_date']} {_fmt(second_low.get('price'), 3, ' 元')} / "
+                    f"BIAS {_fmt(second_low.get('bias'), 2, '%')}；"
+                    f"确认日 {second_low.get('confirmed_at', '—')}"
+                )
+        for risk in score.get("hard_risk_filters") or []:
+            lines.append(
+                f"- 硬性风控：{risk.get('name', '')}【{_check_status(risk.get('passed'))}】"
+                f"{risk.get('detail', '')}"
+            )
+        for exit_signal in bias.get("exit_signals") or []:
+            lines.append(
+                f"- 出场条件 {exit_signal.get('name', '')}"
+                f"【{'已触发' if exit_signal.get('triggered') else '未触发'}】"
+                f"动作分类：{exit_signal.get('action_label', '观察')}；"
+                f"{exit_signal.get('detail', '')}"
+            )
+        lines.append(
+            "- BIAS是价格偏离度指标；三类信号分别解读，不得混为单一买入结论。"
+            "风险收益比未核验时不得声称信号已满足最终买入条件；若无持仓，卖出分类仅作风险观察。"
+        )
+    else:
+        lines.append("- BIAS乖离率分析不可用；请结合数据提示说明原因。")
+
     strategy_advice = context.get("strategy_advice") or {}
     _format_strategy_advice(
         lines,
@@ -491,6 +569,33 @@ def _format_required_checks(context: dict[str, Any]) -> str:
             passed = check.get("passed")
             status = "未纳入" if passed is None else ("通过" if passed else "未通过")
             lines.append(f"- {check.get('name', '')}：【{status}】")
+        sections.append("\n".join(lines))
+    bias = context.get("bias")
+    if bias:
+        lines = [
+            "【BIAS乖离率策略条件检查】必须逐类保留信号状态，并逐条列出各项检查："
+        ]
+        for key, label in BIAS_SIGNAL_NAMES.items():
+            signal = bias["signals"].get(key) or {}
+            status = {
+                "confirmed": "已确认",
+                "watch": "观察中",
+                "inactive": "未触发",
+            }.get(signal.get("status"), "不可用")
+            lines.append(
+                f"- {key}（{label}）【{status}】"
+                f"动作分类：{signal.get('action_label', '观察')}"
+            )
+            for check in signal.get("checks") or []:
+                lines.append(
+                    f"  - {check.get('name', '')}：【{_check_status(check.get('passed'))}】"
+                )
+        for exit_signal in bias.get("exit_signals") or []:
+            lines.append(
+                f"- 出场条件 {exit_signal.get('name', '')}"
+                f"【{'已触发' if exit_signal.get('triggered') else '未触发'}】"
+                f"动作分类：{exit_signal.get('action_label', '观察')}"
+            )
         sections.append("\n".join(lines))
     if not sections:
         return ""

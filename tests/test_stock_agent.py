@@ -120,6 +120,12 @@ def test_build_stock_context_includes_strategy_results(db_session):
     assert context["candlestick"] is not None
     assert context["volume_turnover"] is not None
     assert context["volume_turnover"]["stage_name"]
+    assert context["bias"] is not None
+    assert set(context["bias"]["signals"]) == {
+        "BIAS_OVERSOLD",
+        "BIAS_PULLBACK",
+        "BIAS_DIVERGENCE",
+    }
     assert set(context["strategy_advice"]) == {
         "oversold_rebound",
         "boll_kdj_rsi",
@@ -149,6 +155,15 @@ def test_format_context_markdown_declares_units(db_session):
     assert "## 量价共振超跌反弹策略" in markdown
     assert "## 布林KDJ RSI共振策略" in markdown
     assert "## 多周期共振交易策略" in markdown
+    assert "## BIAS乖离率策略" in markdown
+    assert "BIAS6" in markdown
+    assert "BIAS12" in markdown
+    assert "BIAS24" in markdown
+    assert "BIAS_PULLBACK" in markdown
+    assert "风险收益比" in markdown
+    assert "条件触发后的规则动作分类" in markdown
+    assert "出场条件 BIAS6达到短线过热区" in markdown
+    assert "有效跌破MA20" in markdown
     assert "## 量比 + 换手率 + 均线（九阶段口诀）" in markdown
     assert "阶段判定" in markdown
     assert "均线：" in markdown
@@ -191,6 +206,12 @@ def test_analyze_stock_with_llm_sends_context(monkeypatch, db_session):
     assert "量价共振超跌反弹策略" in captured["messages"][1]["content"]
     assert "布林KDJ RSI共振策略" in captured["messages"][1]["content"]
     assert "多周期共振交易策略" in captured["messages"][1]["content"]
+    assert "BIAS乖离率策略条件检查" in captured["messages"][1]["content"]
+    assert "BIAS_OVERSOLD" in captured["messages"][1]["content"]
+    assert "BIAS_PULLBACK" in captured["messages"][1]["content"]
+    assert "BIAS_DIVERGENCE" in captured["messages"][1]["content"]
+    assert "不得仅凭BIAS或总分给出最终买入结论" in captured["messages"][0]["content"]
+    assert "动作分类" in captured["messages"][1]["content"]
     assert "比较日线量比与此前5个交易日均量" in captured["messages"][0]["content"]
     assert "换手率不等同于资金净流入" in captured["messages"][0]["content"]
     assert "【量价共振超跌反弹策略条件检查】" in captured["messages"][1]["content"]
@@ -210,6 +231,19 @@ def test_mtf_failure_records_warning(monkeypatch, db_session):
     assert "ashare_mtf" not in context["strategy_advice"]
     assert any("多周期共振交易策略不可用" in warning for warning in context["warnings"])
     assert "多周期共振交易策略不可用" in format_context_markdown(context)
+
+
+def test_bias_insufficient_history_records_warning(monkeypatch, db_session):
+    def insufficient_history(bars, *, symbol=None, bias_period=6):
+        raise ValueError("BIAS策略至少需要 30 根日线，当前只有 20 根")
+
+    monkeypatch.setattr(stock_agent, "analyze_bias", insufficient_history)
+
+    context = build_stock_context(db_session, "600000")
+
+    assert context["bias"] is None
+    assert any("BIAS乖离率策略不可用" in warning for warning in context["warnings"])
+    assert "BIAS乖离率分析不可用" in format_context_markdown(context)
 
 
 def test_chat_always_uses_glm(monkeypatch):

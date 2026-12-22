@@ -238,6 +238,69 @@ def test_left_side_strategy_pool_maps_plan_to_advice(monkeypatch):
     assert unavailable["status"] == "insufficient_data"
 
 
+def test_bias_strategy_pool_keeps_signals_separate_and_requires_manual_risk_review(
+    monkeypatch,
+):
+    stocks = [
+        SimpleNamespace(
+            symbol="600031", name="确认股", group="holding", quantity=200,
+        ),
+        SimpleNamespace(
+            symbol="600032", name="观察股", group="watchlist", quantity=0,
+        ),
+        SimpleNamespace(
+            symbol="600033", name="数据不足", group="watchlist", quantity=0,
+        ),
+    ]
+    monkeypatch.setattr(services, "get_stocks", lambda db: stocks)
+    monkeypatch.setattr(
+        services, "load_bars", lambda db, symbol: SimpleNamespace(empty=False)
+    )
+
+    def fake_analyze(bars, symbol=None):
+        if symbol == "600033":
+            raise ValueError("BIAS策略至少需要 30 根日线，当前只有 20 根")
+        status = "confirmed" if symbol == "600031" else "watch"
+        signals = {
+            "BIAS_OVERSOLD": {"status": status, "reason": "超跌状态"},
+            "BIAS_PULLBACK": {"status": "inactive", "reason": "无趋势回踩"},
+            "BIAS_DIVERGENCE": {"status": "inactive", "reason": "无底背离"},
+        }
+        return {
+            "as_of_date": "2026-12-21",
+            "indicators": {"close": 10.5},
+            "signals": signals,
+            "score": {
+                "total_score": 72.5,
+                "available_weight_pct": 85,
+                "hard_risk_filters": [
+                    {"name": "MA20过滤", "passed": True},
+                    {"name": "风险收益比", "passed": None},
+                ],
+            },
+        }
+
+    monkeypatch.setattr(services, "analyze_bias", fake_analyze)
+
+    result = services.screen_strategy_pool(None, strategy="bias")
+
+    assert result["strategy"] == "bias"
+    assert result["screened_count"] == 2
+    assert result["unavailable_count"] == 1
+    assert result["action_counts"]["hold"] == 1
+    assert result["action_counts"]["wait"] == 1
+    confirmed, watching, unavailable = result["stocks"]
+    assert confirmed["title"] == "BIAS确认信号·待人工风控核验"
+    assert confirmed["action"] == "hold"
+    assert confirmed["suggested_quantity"] == 0
+    assert confirmed["score"] == 72.5
+    assert "风险收益比须人工确认" in confirmed["detail"]
+    assert watching["title"] == "BIAS观察中"
+    assert watching["action"] == "wait"
+    assert "BIAS_PULLBACK" not in watching["detail"]
+    assert unavailable["status"] == "insufficient_data"
+
+
 def test_unknown_strategy_rejected():
     with pytest.raises(ValueError, match="Unknown strategy"):
         services.screen_strategy_pool(None, strategy="not_a_strategy")

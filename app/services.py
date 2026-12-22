@@ -47,6 +47,7 @@ from app.volume_turnover_ma_strategy import analyze_volume_turnover_ma
 from app.candlestick_strategy import analyze_candlestick
 from app.left_side_strategy import analyze_left_side
 from app.right_side_strategy import analyze_right_side
+from app.bias_strategy import BIAS_SIGNAL_NAMES, analyze_bias
 
 
 logger = logging.getLogger(__name__)
@@ -560,6 +561,59 @@ def _long_term_pool_advice(db, stock) -> dict:
     return _analysis_pool_advice(analyze_long_term(bars, symbol=stock.symbol), stock)
 
 
+def _bias_pool_advice(db, stock) -> dict:
+    """Map separate BIAS observations to pool advice without treating them as orders."""
+    bars = load_bars(db, stock.symbol)
+    if bars.empty:
+        raise ValueError(f"No stored daily bars for {stock.symbol}; fetch data first")
+    analysis = analyze_bias(bars, symbol=stock.symbol)
+    signals = analysis["signals"]
+    confirmed = [
+        BIAS_SIGNAL_NAMES[key]
+        for key, signal in signals.items()
+        if signal["status"] == "confirmed"
+    ]
+    watching = [
+        BIAS_SIGNAL_NAMES[key]
+        for key, signal in signals.items()
+        if signal["status"] == "watch"
+    ]
+    if confirmed:
+        title = "BIAS确认信号·待人工风控核验"
+        detail = f"已确认：{'、'.join(confirmed)}。"
+    elif watching:
+        title = "BIAS观察中"
+        detail = f"观察信号：{'、'.join(watching)}。"
+    else:
+        title = "未触发BIAS信号"
+        detail = "超跌观察、趋势回踩与底背离条件均未触发。"
+
+    score = analysis["score"]
+    risk_checks = analysis["score"]["hard_risk_filters"]
+    risk_summary = "；".join(
+        f"{item['name']}：{'通过' if item['passed'] is True else '未通过' if item['passed'] is False else '待核验'}"
+        for item in risk_checks
+    )
+    signal_summary = "；".join(
+        f"{BIAS_SIGNAL_NAMES[key]}：{signals[key]['status']}"
+        for key in BIAS_SIGNAL_NAMES
+    )
+    detail = (
+        f"{detail} {signal_summary}；BIAS评分 {score['total_score']:.1f}/100"
+        f"（可用权重 {score['available_weight_pct']:.0f}%）；硬风控：{risk_summary}。"
+        "该筛选只做研究提示，风险收益比须人工确认，不产生买卖委托。"
+    )
+    return {
+        "trade_date": analysis["as_of_date"],
+        "close": analysis["indicators"]["close"],
+        "action": "hold" if stock.quantity > 0 else "wait",
+        "title": title,
+        "detail": detail,
+        "suggested_quantity": 0,
+        "score": score["total_score"],
+    }
+
+
 def _candlestick_pool_advice(db, stock) -> dict:
     bars = load_bars(db, stock.symbol)
     if bars.empty:
@@ -800,6 +854,7 @@ def screen_strategy_pool(
         "left_side_reversion",
         "low_position_surge",
         "volume_turnover_ma",
+        "bias",
     }:
         raise ValueError(f"Unknown strategy: {strategy}")
     if strategy == "score_threshold":
@@ -825,6 +880,8 @@ def screen_strategy_pool(
         try:
             if strategy == "long_term_trend":
                 row.update(_long_term_pool_advice(db, stock))
+            elif strategy == "bias":
+                row.update(_bias_pool_advice(db, stock))
             elif strategy == "candlestick_pattern":
                 row.update(_candlestick_pool_advice(db, stock))
             elif strategy == "right_side_pullback":

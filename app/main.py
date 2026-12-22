@@ -20,6 +20,7 @@ from app.schemas import (
 from app.backtest import ENTRY_SCORE, EXIT_SCORE
 from app.long_term_router import router as long_term_router
 from app.candlestick_router import router as candlestick_router
+from app.bias_router import router as bias_router
 from app.right_side_router import router as right_side_router
 from app.left_side_router import router as left_side_router
 from app.agent_router import router as stock_agent_router
@@ -49,6 +50,7 @@ from app.services import (
 app = FastAPI(title=settings.app_name, version="1.0.0", description="Personal A-share quantitative research API")
 app.include_router(long_term_router)
 app.include_router(candlestick_router)
+app.include_router(bias_router)
 app.include_router(right_side_router)
 app.include_router(left_side_router)
 app.include_router(stock_agent_router)
@@ -165,7 +167,7 @@ def scan(
 def strategy_pool(
     strategy: str = Query(
         "oversold_rebound",
-        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi|long_term_trend|candlestick_pattern|right_side_pullback|left_side_reversion|low_position_surge|volume_turnover_ma)$",
+        pattern="^(score_threshold|oversold_rebound|boll_kdj_rsi|long_term_trend|candlestick_pattern|right_side_pullback|left_side_reversion|low_position_surge|volume_turnover_ma|bias)$",
     ),
     entry_score_threshold: int = Query(ENTRY_SCORE, ge=0, le=100),
     exit_score_threshold: int = Query(EXIT_SCORE, ge=0, le=100),
