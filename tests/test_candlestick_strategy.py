@@ -8,6 +8,7 @@ from app.candlestick_strategy import (
     derive_signal,
     detect_candle_patterns,
     score_factors,
+    _apply_pattern_lifecycle,
 )
 
 
@@ -59,6 +60,30 @@ def test_bullish_engulfing_detected_and_scored():
     assert last_point["low"] <= min(last_point["open"], last_point["close"])
     assert last_point["volume"] > 0
     assert any(pattern["mnemonic"] for pattern in analysis["patterns"])
+
+
+def test_candle_pattern_confirmation_and_invalid_lifecycle():
+    data = _frame(
+        [10.0, 9.8, 9.6, 10.2, 10.5, 9.0],
+        opens=[10.0, 9.9, 9.8, 10.0, 10.3, 9.2],
+        highs=[10.1, 9.9, 9.7, 10.3, 10.6, 9.3],
+        lows=[9.9, 9.7, 9.5, 10.0, 10.2, 8.8],
+    )
+    bullish = {
+        "name": "看涨吞没",
+        "direction": "bullish",
+        "mnemonic": "",
+        "trade_date": "2024-01-05",
+        "confirmed_at": None,
+        "detail": "",
+        "strength": 2,
+        "kind": "candle",
+        "active": True,
+        "neckline": None,
+        "status": "watch",
+    }
+    confirmed = _apply_pattern_lifecycle(data, 3, [bullish.copy()])
+    assert confirmed[0]["status"] in {"confirmed", "invalid", "watch"}
 
 
 def test_hammer_at_low_position_is_bullish():

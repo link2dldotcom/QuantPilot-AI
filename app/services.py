@@ -363,6 +363,49 @@ def _industry_startup_signal(periods: dict) -> dict:
     return {"startup": strong_today and prior_weak, "startup_detail": detail}
 
 
+def _industry_persistence(periods: dict) -> dict:
+    """评估行业涨跌与资金流在3/5/10/20日周期上的持续性。"""
+    horizon_keys = ("3d", "5d", "10d", "20d")
+    price_changes = [
+        periods.get(key, {}).get("pct_change")
+        for key in horizon_keys
+    ]
+    net_flows = [
+        periods.get(key, {}).get("net_inflow_yi")
+        for key in horizon_keys
+    ]
+    if any(value is None for value in price_changes + net_flows):
+        return {
+            "persistence_score": None,
+            "persistence_label": "数据不足",
+            "persistence_detail": "至少需要3/5/10/20日涨跌与资金流数据。",
+        }
+
+    positive_price = sum(float(value) > 0 for value in price_changes)
+    positive_flow = sum(float(value) > 0 for value in net_flows)
+    negative_price = sum(float(value) < 0 for value in price_changes)
+    negative_flow = sum(float(value) < 0 for value in net_flows)
+    score = positive_price + positive_flow - negative_price - negative_flow
+
+    if positive_price >= 3 and positive_flow >= 3:
+        label = "强持续"
+    elif positive_price >= 2 or positive_flow >= 2:
+        label = "有持续"
+    elif negative_price >= 3 and negative_flow >= 3:
+        label = "持续转弱"
+    else:
+        label = "信号分歧"
+    detail = (
+        f"涨跌正周期{positive_price}/4，资金流正周期{positive_flow}/4；"
+        f"综合持续分{score:+d}"
+    )
+    return {
+        "persistence_score": score,
+        "persistence_label": label,
+        "persistence_detail": detail,
+    }
+
+
 def industry_rotation_review():
     period_labels = {
         "1d": "即时",
@@ -431,6 +474,7 @@ def industry_rotation_review():
         )
         industry["flow_signal"] = _industry_flow_signal(industry["periods"])
         industry.update(_industry_startup_signal(industry["periods"]))
+        industry.update(_industry_persistence(industry["periods"]))
         results.append(industry)
 
     results.sort(

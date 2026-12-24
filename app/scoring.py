@@ -99,7 +99,7 @@ def score_latest(df: pd.DataFrame) -> dict:
     else:
         explanations.append("MA20未高于MA55")
     slope = float(row.get("ma20_slope5", 0) or 0)
-    trend += 6 if slope > 0 else (3 if abs(slope) < 0.15 else 0)
+    # MA slope is a momentum component; do not add it again to trend score.
 
     # Volume-price: volume expansion is only positive when price action confirms it
     vr = float(row["volume_ratio_5_20"])

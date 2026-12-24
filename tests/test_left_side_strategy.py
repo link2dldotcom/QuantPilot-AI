@@ -111,6 +111,18 @@ def test_analysis_reports_position_state_and_chart():
     assert result["plan"]["stop_price"] is not None
 
 
+def test_entry_modes_separate_boll_and_bias():
+    frame = _scenario()
+    combined = analyze_left_side(frame.iloc[: FIRST_SIGNAL_INDEX + 1], entry_mode="combined")
+    boll = analyze_left_side(frame.iloc[: FIRST_SIGNAL_INDEX + 1], entry_mode="boll")
+    bias = analyze_left_side(frame.iloc[: FIRST_SIGNAL_INDEX + 1], entry_mode="bias")
+    assert combined["entry_mode"] == "combined"
+    assert boll["entry_mode"] == "boll"
+    assert bias["entry_mode"] == "bias"
+    assert "BOLL" in boll["checks"][0]["items"][0]["label"]
+    assert "BIAS" in bias["checks"][0]["items"][0]["label"]
+
+
 def test_insufficient_bars_rejected():
     with pytest.raises(ValueError, match="至少需要"):
         analyze_left_side(_scenario().iloc[:60], symbol="000001")

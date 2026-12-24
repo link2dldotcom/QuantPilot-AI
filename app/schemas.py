@@ -138,6 +138,11 @@ class IndustryRotationOut(BaseModel):
     )
     rotation_signal: str
     flow_signal: str
+    startup: bool = False
+    startup_detail: str = "数据不足"
+    persistence_score: int | None = None
+    persistence_label: str = "数据不足"
+    persistence_detail: str = "至少需要3/5/10/20日涨跌与资金流数据"
 
 
 class IndustryRotationPeriodOptionOut(BaseModel):

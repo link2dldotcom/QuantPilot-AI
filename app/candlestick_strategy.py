@@ -136,6 +136,10 @@ def _pattern(
         "kind": kind,
         "active": active,
         "neckline": neckline,
+        "status": "watch",
+        "confirmed_at": None,
+        "invalid_at": None,
+        "invalid_reason": None,
     }
 
 
@@ -377,6 +381,66 @@ def detect_candle_patterns(data: pd.DataFrame, index: int | None = None) -> list
             trade_date, f"今日最高价低于昨日最低价，量比 {volume_ratio:.2f}", strength=2,
         ))
 
+    return _apply_pattern_lifecycle(data, index, patterns)
+
+
+def _apply_pattern_lifecycle(
+    data: pd.DataFrame,
+    signal_index: int,
+    patterns: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """为单K/组合形态标记观察、确认和失效状态，不读取未来日线。"""
+    if signal_index >= len(data) - 1:
+        return patterns
+    base = data.iloc[signal_index]
+    base_close = _num(base.get("close"))
+    base_low = _num(base.get("low"))
+    base_high = _num(base.get("high"))
+    if base_close is None:
+        return patterns
+
+    window = data.iloc[signal_index + 1:signal_index + 4]
+    for pattern in patterns:
+        direction = pattern["direction"]
+        confirmed = False
+        invalid_at = None
+        invalid_reason = None
+        for _, follow in window.iterrows():
+            close = _num(follow.get("close"))
+            low = _num(follow.get("low"))
+            high = _num(follow.get("high"))
+            follow_date = pd.Timestamp(follow["trade_date"]).date().isoformat()
+            if close is None:
+                continue
+            if direction == "bullish":
+                if close > base_close:
+                    confirmed = True
+                    pattern["confirmed_at"] = follow_date
+                    break
+                if base_low is not None and low is not None and low < base_low:
+                    invalid_at = follow_date
+                    invalid_reason = "后续收盘或最低价跌破形态低点"
+                    break
+            elif direction == "bearish":
+                if close < base_close:
+                    confirmed = True
+                    pattern["confirmed_at"] = follow_date
+                    break
+                if base_high is not None and high is not None and high > base_high:
+                    invalid_at = follow_date
+                    invalid_reason = "后续最高价突破形态高点"
+                    break
+        if confirmed:
+            pattern["status"] = "confirmed"
+            pattern["active"] = True
+        elif invalid_at:
+            pattern["status"] = "invalid"
+            pattern["active"] = False
+            pattern["invalid_at"] = invalid_at
+            pattern["invalid_reason"] = invalid_reason
+        else:
+            pattern["status"] = "watch"
+            pattern["active"] = True
     return patterns
 
 
@@ -404,12 +468,23 @@ def detect_price_patterns(data: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 def detect_patterns_for_analysis(data: pd.DataFrame) -> list[dict[str, Any]]:
-    patterns = detect_candle_patterns(data) + detect_price_patterns(data)
+    candle_patterns = []
+    start = max(1, len(data) - 20)
+    for index in range(start, len(data)):
+        candle_patterns.extend(detect_candle_patterns(data, index))
+    patterns = candle_patterns + detect_price_patterns(data)
     deduped: dict[str, dict[str, Any]] = {}
     for pattern in patterns:
         key = pattern["name"]
         existing = deduped.get(key)
-        if existing is None or pattern["strength"] > existing["strength"]:
+        if (
+            existing is None
+            or pattern["strength"] > existing["strength"]
+            or (
+                pattern["strength"] == existing["strength"]
+                and pattern["trade_date"] >= existing["trade_date"]
+            )
+        ):
             deduped[key] = pattern
     return list(deduped.values())
 
@@ -432,6 +507,8 @@ def score_factors(
     # 1) 形态 20 分
     pattern_score = 0.0
     for pattern in patterns:
+        if pattern.get("status") == "invalid":
+            continue
         if pattern["kind"] == "price":
             if not pattern["active"]:
                 continue
@@ -561,6 +638,7 @@ def derive_signal(
     bullish = [
         pattern for pattern in patterns
         if pattern["direction"] == "bullish" and pattern["strength"] >= 2
+        and pattern.get("status") != "invalid"
     ]
     bearish = [
         pattern for pattern in patterns
@@ -657,6 +735,10 @@ def _serialise_pattern(pattern: dict[str, Any]) -> dict[str, Any]:
         "confirmed_at": pattern["confirmed_at"],
         "active": pattern["active"],
         "neckline": None if pattern["neckline"] is None else round(pattern["neckline"], 3),
+        "status": pattern.get("status", "watch"),
+        "confirmed_at": pattern.get("confirmed_at"),
+        "invalid_at": pattern.get("invalid_at"),
+        "invalid_reason": pattern.get("invalid_reason"),
     }
 
 
@@ -844,7 +926,7 @@ def backtest_candlestick(
             "weekly": {"trend": row.get("weekly_trend")},
             "daily": {"trend": row.get("daily_trend")},
         }
-        patterns = detect_candle_patterns(data, index)
+        patterns = detect_candle_patterns(data.iloc[: index + 1].reset_index(drop=True), index)
         factors = score_factors(row, patterns, trends)
         prior_highs = data["high"].iloc[max(0, index - 5):index]
         signal = derive_signal(

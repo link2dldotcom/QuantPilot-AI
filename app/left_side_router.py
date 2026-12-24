@@ -25,6 +25,7 @@ def analyze(
     max_hold_days: int = Query(60, ge=20, le=120),
     position_pct: float = Query(0.30, gt=0, le=1),
     cost_rate: float = Query(0.001, ge=0, le=0.1),
+    entry_mode: str = Query("combined", pattern="^(combined|boll|bias)$"),
     db: Session = Depends(get_db),
 ):
     """左侧超跌共振状态、条件检查与金字塔建仓计划。"""
@@ -44,6 +45,7 @@ def analyze(
             max_hold_days=max_hold_days,
             position_pct=position_pct,
             cost_rate=cost_rate,
+            entry_mode=entry_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -64,6 +66,7 @@ def backtest(
     max_hold_days: int = Query(60, ge=20, le=120),
     position_pct: float = Query(0.30, gt=0, le=1),
     cost_rate: float = Query(0.001, ge=0, le=0.1),
+    entry_mode: str = Query("combined", pattern="^(combined|boll|bias)$"),
     db: Session = Depends(get_db),
 ):
     """按左侧交易状态机回测：总收益、回撤、胜率、逐笔交易与资金曲线。"""
@@ -83,6 +86,7 @@ def backtest(
             max_hold_days=max_hold_days,
             position_pct=position_pct,
             cost_rate=cost_rate,
+            entry_mode=entry_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

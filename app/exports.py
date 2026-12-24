@@ -168,7 +168,13 @@ def create_industry_rotation_workbook(
                 f"{option.label}净流入（亿元）",
             ]
         )
-    headers.extend(["轮动状态（3/20日）", "资金状态（3/20日）"])
+    headers.extend([
+        "轮动状态（3/20日）",
+        "资金状态（3/20日）",
+        "持续性评分",
+        "持续性状态",
+        "持续性说明",
+    ])
     industries.append(headers)
 
     for industry in result.industries:
@@ -194,6 +200,9 @@ def create_industry_rotation_workbook(
             [
                 _safe_excel_text(industry.rotation_signal),
                 _safe_excel_text(industry.flow_signal),
+                industry.persistence_score,
+                _safe_excel_text(industry.persistence_label),
+                _safe_excel_text(industry.persistence_detail),
             ]
         )
         industries.append(row)

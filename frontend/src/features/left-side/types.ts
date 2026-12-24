@@ -169,4 +169,5 @@ export type LeftSideParams = {
   maxLossPct: number
   maxHoldDays: number
   positionPct: number
+  entryMode?: 'combined' | 'boll' | 'bias'
 }

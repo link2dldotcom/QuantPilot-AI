@@ -13,6 +13,7 @@ function buildQuery(symbol: string, params: LeftSideParams): string {
     max_hold_days: String(params.maxHoldDays),
     position_pct: String(params.positionPct),
     cost_rate: '0.001',
+    entry_mode: params.entryMode ?? 'combined',
   }).toString()
 }
 

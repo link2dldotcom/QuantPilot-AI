@@ -403,6 +403,9 @@ type IndustryRotation = {
   flow_signal: string
   startup?: boolean
   startup_detail?: string
+  persistence_score?: number | null
+  persistence_label?: string
+  persistence_detail?: string
 }
 
 type IndustryRotationResult = {
@@ -2384,7 +2387,7 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
             </div>
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>排名</th><th>行业</th><th className="sortable" aria-sort={sortBy === 'pct_change' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('pct_change')}>阶段涨跌{sortArrow('pct_change')}</button></th><th className="sortable" aria-sort={sortBy === 'net_inflow_yi' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('net_inflow_yi')}>主力净额{sortArrow('net_inflow_yi')}</button></th><th>流入 / 流出</th><th>资金状态(3/20日)</th><th>轮动状态(3/20日)</th><th>领涨股</th></tr></thead>
+                <thead><tr><th>排名</th><th>行业</th><th className="sortable" aria-sort={sortBy === 'pct_change' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('pct_change')}>阶段涨跌{sortArrow('pct_change')}</button></th><th className="sortable" aria-sort={sortBy === 'net_inflow_yi' ? (sortDirection === 'desc' ? 'descending' : 'ascending') : 'none'}><button type="button" onClick={() => toggleSort('net_inflow_yi')}>主力净额{sortArrow('net_inflow_yi')}</button></th><th>流入 / 流出</th><th>资金状态(3/20日)</th><th>轮动状态(3/20日)</th><th>持续性评估</th><th>领涨股</th></tr></thead>
                 <tbody>
                   {rows.map((industry, index) => {
                     const metrics = industry.periods[period]
@@ -2406,11 +2409,12 @@ function IndustryRotationReview({ result, busy, exportBusy, onRun, onExport }: {
                         <td><span className="rotation-flow-detail">+{formatNumber(metrics?.inflow_yi)} / -{formatNumber(metrics?.outflow_yi)} 亿</span></td>
                         <td><span className={`rotation-state ${flowStateTone}`}>{industry.flow_signal}</span></td>
                         <td><span className="rotation-state">{industry.rotation_signal}</span></td>
+                        <td><span className="rotation-state">{industry.persistence_label ?? '数据不足'}{industry.persistence_score !== null && industry.persistence_score !== undefined ? ` · ${industry.persistence_score > 0 ? '+' : ''}${industry.persistence_score}` : ''}</span></td>
                         <td>{industry.leading_stock ? <div className="stock-link"><strong>{industry.leading_stock}</strong><span className={(industry.leading_stock_pct_change ?? 0) >= 0 ? 'text-positive' : 'text-negative'}>{formatNumber(industry.leading_stock_pct_change)}%</span></div> : '—'}</td>
                       </tr>
                     )
                   })}
-                  {rows.length === 0 && <tr><td colSpan={8}><EmptyState title={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '没有符合筛选条件的行业' : '当前周期没有可用行业数据'} detail={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '试试调整行业搜索、刚启动、资金状态或轮动状态筛选。' : (periodStatus?.error ?? '请刷新数据后重试。')} /></td></tr>}
+                  {rows.length === 0 && <tr><td colSpan={9}><EmptyState title={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '没有符合筛选条件的行业' : '当前周期没有可用行业数据'} detail={activeFlowFilter !== 'all' || activeRotationFilter !== 'all' || normalizedKeyword || startupOnly ? '试试调整行业搜索、刚启动、资金状态或轮动状态筛选。' : (periodStatus?.error ?? '请刷新数据后重试。')} /></td></tr>}
                 </tbody>
               </table>
             </div>

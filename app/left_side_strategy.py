@@ -137,13 +137,15 @@ def _first_entry(row: pd.Series, cfg: dict[str, Any]) -> dict[str, Any]:
     volume = _number(row.get("volume"))
     volume_ma10 = _number(row.get("volume_ma10"))
 
-    price_ok = (
-        close is not None
-        and (
-            (boll_dn is not None and close < boll_dn)
-            or (bias20 is not None and bias20 <= cfg["bias_threshold"])
-        )
-    )
+    boll_ok = close is not None and boll_dn is not None and close < boll_dn
+    bias_ok = bias20 is not None and bias20 <= cfg["bias_threshold"]
+    entry_mode = cfg.get("entry_mode", "combined")
+    if entry_mode == "boll":
+        price_ok = boll_ok
+    elif entry_mode == "bias":
+        price_ok = bias_ok
+    else:
+        price_ok = boll_ok or bias_ok
     oversold_ok = (
         rsi6 is not None
         and j_value is not None
@@ -153,6 +155,9 @@ def _first_entry(row: pd.Series, cfg: dict[str, Any]) -> dict[str, Any]:
     volume_ok = volume is not None and volume_ma10 is not None and volume < volume_ma10
     return {
         "price_ok": bool(price_ok),
+        "boll_ok": bool(boll_ok),
+        "bias_ok": bool(bias_ok),
+        "entry_mode": entry_mode,
         "oversold_ok": bool(oversold_ok),
         "volume_ok": bool(volume_ok),
         "passed": bool(price_ok and oversold_ok and volume_ok),
@@ -424,6 +429,7 @@ def analyze_left_side(
     max_hold_days: int = 60,
     position_pct: float = 0.30,
     cost_rate: float = 0.001,
+    entry_mode: str = "combined",
 ) -> dict[str, Any]:
     cfg = _build_cfg(
         initial_capital,
@@ -435,6 +441,7 @@ def analyze_left_side(
         max_hold_days,
         position_pct,
         cost_rate,
+        entry_mode,
     )
     data = add_left_side_indicators(bars)
     if len(data) < MIN_DAILY_BARS:
@@ -454,6 +461,7 @@ def analyze_left_side(
     return {
         "strategy": STRATEGY_NAME,
         "symbol": symbol,
+        "entry_mode": cfg["entry_mode"],
         "as_of_date": pd.Timestamp(last["trade_date"]).date().isoformat(),
         "bar_count": int(len(data)),
         "indicators": _serialise_indicators(last),
@@ -526,7 +534,13 @@ def _build_checks(
 
     stage1 = [
         {
-            "label": f"收盘跌破布林下轨，或 BIAS20 ≤ {cfg['bias_threshold']:.0%}",
+            "label": (
+                "收盘跌破布林下轨（BOLL模式）"
+                if cfg["entry_mode"] == "boll"
+                else f"BIAS20 ≤ {cfg['bias_threshold']:.0%}（BIAS模式）"
+                if cfg["entry_mode"] == "bias"
+                else f"BOLL/BIAS分离共振：跌破布林下轨或 BIAS20 ≤ {cfg['bias_threshold']:.0%}"
+            ),
             "passed": entry["price_ok"],
             "detail": f"收盘 {_round(close)} / 下轨 {_round(boll_dn)} / BIAS20 {_format_pct(bias20)}",
         },
@@ -768,6 +782,7 @@ def backtest_left_side(
     max_hold_days: int = 60,
     position_pct: float = 0.30,
     cost_rate: float = 0.001,
+    entry_mode: str = "combined",
 ) -> dict[str, Any]:
     """按左侧金字塔状态机回测：收盘出信号，次日开盘成交，遵守 T+1 与 100 股整数倍。"""
     cfg = _build_cfg(
@@ -780,6 +795,7 @@ def backtest_left_side(
         max_hold_days,
         position_pct,
         cost_rate,
+        entry_mode,
     )
     data = add_left_side_indicators(bars)
     if len(data) < MIN_DAILY_BARS:
@@ -848,6 +864,7 @@ def _build_cfg(
     max_hold_days: int,
     position_pct: float,
     cost_rate: float,
+    entry_mode: str = "combined",
 ) -> dict[str, Any]:
     if not math.isfinite(initial_capital) or initial_capital <= 0:
         raise ValueError("initial_capital 必须为正数")
@@ -867,6 +884,8 @@ def _build_cfg(
         raise ValueError("position_pct 需在 0 ~ 1 之间")
     if not math.isfinite(cost_rate) or not (0 <= cost_rate < 0.1):
         raise ValueError("cost_rate 需在 0 ~ 0.1 之间")
+    if entry_mode not in {"combined", "boll", "bias"}:
+        raise ValueError("entry_mode 只能为 combined、boll 或 bias")
     return {
         "initial_capital": float(initial_capital),
         "bias_threshold": float(bias_threshold),
@@ -878,6 +897,7 @@ def _build_cfg(
         "max_hold_days": int(max_hold_days),
         "position_pct": float(position_pct),
         "cost_rate": float(cost_rate),
+        "entry_mode": entry_mode,
     }
 
 

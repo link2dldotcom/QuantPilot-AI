@@ -264,6 +264,7 @@ export function LeftSideView({ symbol, stockName }: { symbol: string; stockName:
   const [maxLoss, setMaxLoss] = useState('8')
   const [maxHoldDays, setMaxHoldDays] = useState('60')
   const [positionPct, setPositionPct] = useState('30')
+  const [entryMode, setEntryMode] = useState<'combined' | 'boll' | 'bias'>('combined')
   const [analysis, setAnalysis] = useState<LeftSideAnalysis | null>(() => loadSaved(ANALYSIS_STORAGE_KEY, isAnalysis))
   const [backtest, setBacktest] = useState<LeftSideBacktest | null>(() => loadSaved(BACKTEST_STORAGE_KEY, isBacktest))
   const [busy, setBusy] = useState<'analysis' | 'backtest' | null>(null)
@@ -296,6 +297,7 @@ export function LeftSideView({ symbol, stockName }: { symbol: string; stockName:
       maxLossPct: lossValue / 100,
       maxHoldDays: holdValue,
       positionPct: positionValue / 100,
+      entryMode,
     }
   }
 
@@ -360,6 +362,13 @@ export function LeftSideView({ symbol, stockName }: { symbol: string; stockName:
         </div>
         <div className="ls-fields">
           <label>初始资金 <span className="ls-input"><i>¥</i><input type="number" min="1" value={capital} onChange={(event) => setCapital(event.target.value)} /></span></label>
+          <label>首笔触发口径
+            <select value={entryMode} onChange={(event) => setEntryMode(event.target.value as 'combined' | 'boll' | 'bias')}>
+              <option value="combined">BOLL / BIAS 组合共振</option>
+              <option value="boll">仅 BOLL 突破下轨</option>
+              <option value="bias">仅 BIAS 超跌</option>
+            </select>
+          </label>
           <label>乖离阈值 %<input type="number" min="-20" max="-2" step="0.5" value={biasThreshold} onChange={(event) => setBiasThreshold(event.target.value)} /></label>
           <label>RSI6 超卖<input type="number" min="5" max="40" step="1" value={rsiOversold} onChange={(event) => setRsiOversold(event.target.value)} /></label>
           <label>第二笔回撤 %<input type="number" min="2" max="15" step="0.5" value={addDrop} onChange={(event) => setAddDrop(event.target.value)} /></label>
@@ -369,7 +378,7 @@ export function LeftSideView({ symbol, stockName }: { symbol: string; stockName:
           <label>计划仓位 %<input type="number" min="1" max="100" step="5" value={positionPct} onChange={(event) => setPositionPct(event.target.value)} /></label>
         </div>
         <div className="ls-note">
-          <span>第一笔</span>跌破下轨或 BIAS ≤ -8%，RSI6 ≤ 20 且 J ≤ 5，量能萎缩 <i />
+          <span>第一笔</span>{entryMode === 'boll' ? '仅跌破BOLL下轨' : entryMode === 'bias' ? '仅BIAS超跌阈值' : 'BOLL下轨或BIAS超跌二选一'}，RSI6 ≤ 20 且 J ≤ 5，量能萎缩 <i />
           <span>第二笔</span>较首笔再跌 6%，RSI6 ≤ 15 或底背离 <i />
           <span>第三笔</span>较第二笔再跌 7%，长下影或缩量十字星 <i />
           <span>止盈</span>MA20 减半，上轨 / 盈利 15% 清仓 <i />

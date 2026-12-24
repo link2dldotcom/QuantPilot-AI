@@ -464,6 +464,8 @@ def test_industry_rotation_review_merges_periods_and_classifies_rotation(
     assert industries["行业A"]["periods"]["3d"]["net_inflow_yi"] == 6.0
     assert industries["行业A"]["rotation_signal"] == "短期转强"
     assert industries["行业A"]["flow_signal"] == "持续净流入"
+    assert industries["行业A"]["persistence_label"] == "强持续"
+    assert industries["行业A"]["persistence_score"] == 6
     assert industries["行业B"]["rotation_signal"] == "短期转弱"
     assert industries["行业B"]["flow_signal"] == "近期净流出"
 
