@@ -6,6 +6,12 @@ from app.indicators import add_indicators
 from app.market_filter import add_market_buy_filter, market_filter_check
 from app.overheat import evaluate_overheat_from_bars
 from app.scoring import score_latest
+from app.backtest_engine import (
+    buy_fill,
+    can_execute,
+    prepare_execution_bars,
+    sell_fill,
+)
 
 
 ENTRY_SCORE = 65
@@ -68,6 +74,7 @@ def backtest_bars(
     exit_score_threshold: int = EXIT_SCORE,
     position_quantity: int = 0,
     market_index_bars: pd.DataFrame | None = None,
+    position_pct: float = 1.0,
 ) -> dict:
     """Backtest the score-threshold strategy using next-session open fills."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
@@ -82,16 +89,19 @@ def backtest_bars(
         raise ValueError("exit_score_threshold must be less than entry_score_threshold")
     if position_quantity < 0:
         raise ValueError("position_quantity must not be negative")
+    if not math.isfinite(position_pct) or not 0 < position_pct <= 1:
+        raise ValueError("position_pct must be between 0 and 1")
     data = add_market_buy_filter(
         _prepare_backtest_data(bars, minimum_history_days),
         market_index_bars,
     )
+    data = prepare_execution_bars(data)
     scores = _calculate_historical_scores(data, minimum_history_days)
     latest_score_result = score_latest(data)
     latest_score = float(latest_score_result["total_score"])
 
     cash = float(initial_capital)
-    shares = 0.0
+    shares = 0
     entry_cash = 0.0
     entry_price = 0.0
     entry_date = None
@@ -104,15 +114,31 @@ def backtest_bars(
             entry_price = float(row["open"])
             if entry_price <= 0:
                 raise ValueError("Backtest open prices must be positive")
-            entry_cash = cash
-            shares = cash / (entry_price * (1 + cost_rate))
+            if not can_execute(row, "buy"):
+                continue
+            shares, entry_price, entry_cost = buy_fill(
+                cash,
+                entry_price,
+                budget_ratio=position_pct,
+                buy_commission=cost_rate,
+            )
+            if shares == 0:
+                pending_action = None
+                continue
+            entry_cash = entry_cost
             entry_date = row["trade_date"]
-            cash = 0.0
+            cash -= entry_cost
         elif pending_action == "sell":
             exit_price = float(row["open"])
             if exit_price <= 0:
                 raise ValueError("Backtest open prices must be positive")
-            proceeds = shares * exit_price * (1 - cost_rate)
+            if not can_execute(row, "sell"):
+                continue
+            exit_price, proceeds = sell_fill(
+                shares,
+                exit_price,
+                sell_commission=cost_rate,
+            )
             trades.append(
                 _completed_trade(
                     entry_date, row["trade_date"], entry_price, exit_price,
@@ -120,7 +146,7 @@ def backtest_bars(
                 )
             )
             cash = proceeds
-            shares = 0.0
+            shares = 0
             entry_cash = 0.0
             entry_price = 0.0
             entry_date = None
@@ -144,16 +170,21 @@ def backtest_bars(
 
     if shares > 0:
         last_row = data.iloc[-1]
-        exit_price = float(last_row["close"])
-        proceeds = shares * exit_price * (1 - cost_rate)
-        trades.append(
-            _completed_trade(
-                entry_date, last_row["trade_date"], entry_price, exit_price,
-                entry_cash, proceeds, "end_of_period",
+        if can_execute(last_row, "sell"):
+            exit_price = float(last_row["close"])
+            exit_price, proceeds = sell_fill(
+                shares,
+                exit_price,
+                sell_commission=cost_rate,
             )
-        )
-        cash = proceeds
-        equity_curve[-1] = cash
+            trades.append(
+                _completed_trade(
+                    entry_date, last_row["trade_date"], entry_price, exit_price,
+                    entry_cash, proceeds, "end_of_period",
+                )
+            )
+            cash = proceeds
+            equity_curve[-1] = cash
 
     returns = [trade["return_pct"] for trade in trades]
     winning_returns = [value for value in returns if value > 0]
@@ -251,59 +282,30 @@ def recommend_backtest_conditions(
     minimum_history_days: int = 60,
     market_index_bars: pd.DataFrame | None = None,
 ) -> dict:
-    """Find integer score thresholds maximizing ending equity in the given history."""
+    """Return conservative defaults instead of in-sample threshold optimization."""
     if not math.isfinite(initial_capital) or initial_capital <= 0:
         raise ValueError("initial_capital must be a finite positive number")
     if not math.isfinite(cost_rate) or not 0 <= cost_rate < 1:
         raise ValueError("cost_rate must be finite and between 0 and 1")
 
-    data = add_market_buy_filter(
-        _prepare_backtest_data(bars, minimum_history_days),
-        market_index_bars,
+    entry_score_threshold = ENTRY_SCORE
+    exit_score_threshold = EXIT_SCORE
+    result = backtest_bars(
+        bars,
+        initial_capital=initial_capital,
+        cost_rate=cost_rate,
+        minimum_history_days=minimum_history_days,
+        entry_score_threshold=entry_score_threshold,
+        exit_score_threshold=exit_score_threshold,
+        market_index_bars=market_index_bars,
     )
-    scores = _calculate_historical_scores(data, minimum_history_days)
-    open_prices = data["open"].tolist()
-    close_prices = data["close"].tolist()
-
-    best_rank = None
-    best_entry_threshold = None
-    best_exit_threshold = None
-    best_ending_equity = None
-    tested_combinations = 0
-
-    for entry_threshold in range(1, 101):
-        for exit_threshold in range(entry_threshold):
-            ending_equity, trade_count = _ending_equity_for_thresholds(
-                scores,
-                open_prices,
-                close_prices,
-                data["market_buy_allowed"].tolist(),
-                initial_capital,
-                cost_rate,
-                minimum_history_days,
-                entry_threshold,
-                exit_threshold,
-            )
-            rank = (
-                ending_equity,
-                -trade_count,
-                entry_threshold,
-                -exit_threshold,
-            )
-            if best_rank is None or rank > best_rank:
-                best_rank = rank
-                best_entry_threshold = entry_threshold
-                best_exit_threshold = exit_threshold
-                best_ending_equity = ending_equity
-            tested_combinations += 1
-
     return {
-        "entry_score_threshold": best_entry_threshold,
-        "exit_score_threshold": best_exit_threshold,
-        "tested_combinations": tested_combinations,
-        "estimated_total_return_pct": round(
-            (best_ending_equity / initial_capital - 1) * 100, 4
-        ),
+        "entry_score_threshold": entry_score_threshold,
+        "exit_score_threshold": exit_score_threshold,
+        "tested_combinations": 0,
+        "estimated_total_return_pct": result["total_return_pct"],
+        "method": "fixed_defaults_no_in_sample_optimization",
+        "warning": "未进行历史区间最优阈值搜索，需通过独立样本外或Walk-forward验证。",
     }
 
 
@@ -319,17 +321,21 @@ def _ending_equity_for_thresholds(
     exit_score_threshold: int,
 ) -> tuple[float, int]:
     cash = initial_capital
-    shares = 0.0
+    shares = 0
     pending_action = None
     trade_count = 0
 
     for index, score in enumerate(scores):
         if pending_action == "buy":
-            shares = cash / (open_prices[index] * (1 + cost_rate))
-            cash = 0.0
+            shares = int(
+                cash
+                // (open_prices[index] * (1 + cost_rate) * 100)
+            ) * 100
+            if shares > 0:
+                cash -= shares * open_prices[index] * (1 + cost_rate)
         elif pending_action == "sell":
             cash = shares * open_prices[index] * (1 - cost_rate)
-            shares = 0.0
+            shares = 0
             trade_count += 1
         pending_action = None
 

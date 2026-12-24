@@ -34,6 +34,12 @@ from app.long_term_strategy import (
     _win_rate,
     add_long_term_indicators,
 )
+from app.backtest_engine import (
+    buy_fill,
+    can_execute,
+    prepare_execution_bars,
+    sell_fill,
+)
 
 STRATEGY_NAME = "right_side_pullback"
 MIN_DAILY_BARS = 80
@@ -637,6 +643,7 @@ def backtest_right_side(
     data = add_right_side_indicators(bars)
     if len(data) < MIN_DAILY_BARS:
         raise ValueError(f"右侧交易回测至少需要 {MIN_DAILY_BARS} 根日线，当前只有 {len(data)} 根")
+    data = prepare_execution_bars(data)
 
     warmup = 30
     cash = float(initial_capital)
@@ -660,16 +667,31 @@ def backtest_right_side(
         # ---- 1. 执行前一日收盘生成的委托（次日开盘成交） --------------------
         if pending is not None and index >= warmup:
             if pending["side"] == "sell" and position is not None:
+                if not can_execute(row, "sell"):
+                    equity_curve.append({
+                        "trade_date": trade_date.date().isoformat(),
+                        "equity": round(cash + (position["quantity"] * close_price if position else 0.0), 2),
+                    })
+                    continue
                 quantity = position["quantity"]
-                cash += quantity * open_price * (1 - cost_rate)
+                _, proceeds = sell_fill(
+                    quantity,
+                    open_price,
+                    sell_commission=cost_rate,
+                )
+                cash += proceeds
+                exit_price = open_price * (1 - 0.001)
                 trade = _close_trade(
                     {"date": position["entry_date"], "price": position["avg_price"]},
                     trade_date,
-                    open_price,
+                    exit_price,
                     quantity,
                     pending["reason"],
-                    cost_rate,
+                    0.0,
                 )
+                pnl = proceeds - position["invested"]
+                trade["pnl"] = round(pnl, 2)
+                trade["return_pct"] = round(pnl / position["invested"] * 100, 2)
                 trade["tranches"] = position["tranches"]
                 trades.append(trade)
                 signal_log.append({
@@ -680,14 +702,24 @@ def backtest_right_side(
                 })
                 position = None
             elif pending["side"] == "buy":
-                quantity = _affordable_quantity(pending["amount"], open_price, cost_rate)
+                if not can_execute(row, "buy"):
+                    equity_curve.append({
+                        "trade_date": trade_date.date().isoformat(),
+                        "equity": round(cash + (position["quantity"] * close_price if position else 0.0), 2),
+                    })
+                    continue
+                quantity, fill_price, cost = buy_fill(
+                    cash,
+                    open_price,
+                    budget_ratio=pending["amount"] / initial_capital if pending["amount"] > 0 else 1.0,
+                    buy_commission=cost_rate,
+                )
                 if quantity > 0:
-                    cost = quantity * open_price * (1 + cost_rate)
                     cash -= cost
                     if position is None:
                         position = {
                             "quantity": quantity,
-                            "avg_price": open_price,
+                            "avg_price": fill_price,
                             "invested": cost,
                             "entry_date": trade_date.date().isoformat(),
                             "first_index": index,
@@ -701,7 +733,7 @@ def backtest_right_side(
                     else:
                         total_quantity = position["quantity"] + quantity
                         position["avg_price"] = (
-                            position["avg_price"] * position["quantity"] + open_price * quantity
+                            position["avg_price"] * position["quantity"] + fill_price * quantity
                         ) / total_quantity
                         position["quantity"] = total_quantity
                         position["invested"] += cost
@@ -710,7 +742,7 @@ def backtest_right_side(
                     signal_log.append({
                         "trade_date": trade_date.date().isoformat(),
                         "action": "buy",
-                        "price": _round(open_price),
+                        "price": _round(fill_price),
                         "detail": "首笔 60%" if pending["kind"] == "first" else "补仓 40%",
                     })
             pending = None

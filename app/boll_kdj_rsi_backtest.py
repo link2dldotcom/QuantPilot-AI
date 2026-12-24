@@ -17,6 +17,7 @@ from app.oversold_backtest import (
     STAMP_TAX_RATE,
     TRADING_DAYS_PER_YEAR,
 )
+from app.backtest_engine import prepare_execution_bars
 
 
 def add_boll_kdj_rsi_indicators(bars: pd.DataFrame) -> pd.DataFrame:
@@ -132,10 +133,15 @@ class BollKdjRsiStrategy(bt.Strategy):
         position_size = abs(float(self.position.size))
         if len(self) == self.data.buflen():
             return
+        if position_size and (
+            bool(self.data.is_suspended[0])
+            or bool(self.data.is_limit_down[0])
+        ):
+            return
         if not position_size:
             if len(self) < self.data.buflen() - 1 and (
                 bool(self.data.buy_osc[0]) or bool(self.data.buy_trend[0])
-            ):
+            ) and not bool(self.data.is_suspended[0]) and not bool(self.data.is_limit_up[0]):
                 price = float(self.data.close[0])
                 budget = float(self.broker.getcash())
                 shares = math.floor(
@@ -219,6 +225,9 @@ class BollKdjRsiPandasData(bt.feeds.PandasData):
         "boll_mid",
         "boll_up",
         "boll_low",
+        "is_suspended",
+        "is_limit_up",
+        "is_limit_down",
     )
     params = (
         ("datetime", None),
@@ -236,6 +245,9 @@ class BollKdjRsiPandasData(bt.feeds.PandasData):
         ("boll_mid", "boll_mid"),
         ("boll_up", "boll_up"),
         ("boll_low", "boll_low"),
+        ("is_suspended", "_is_suspended"),
+        ("is_limit_up", "_is_limit_up"),
+        ("is_limit_down", "_is_limit_down"),
     )
 
 
@@ -255,6 +267,7 @@ def backtest_boll_kdj_rsi(
     data = add_boll_kdj_rsi_indicators(bars)
     if len(data) < 30:
         raise ValueError(f"Insufficient history: got {len(data)} rows; need at least 30")
+    data = prepare_execution_bars(data)
 
     feed_frame = data.copy()
     feed_frame["datetime"] = pd.to_datetime(feed_frame["trade_date"])

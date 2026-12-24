@@ -223,7 +223,11 @@ def backtest_volume_pullback(
                 continue
             if row["is_suspended"]:
                 continue
+            high_price = float(row["high"])
+            if not position["breakeven_active"] and high_price >= position["buy_price"] * (1 + BREAKEVEN_TRIGGER_PCT):
+                position["breakeven_active"] = True
             position["last_close"] = float(row["close"])
+            position["highest"] = max(position.get("highest", row["close"]), float(row["high"]))
 
             pending_reason = position.get("pending_exit")
             if pending_reason:
@@ -288,6 +292,54 @@ def backtest_volume_pullback(
             if _is_extreme_stagnation(row):
                 position["pending_exit"] = position.get("pending_exit") or "高位放量滞涨"
 
+        # 兜底退出：在候选买入之前再次检查持仓，避免被同日状态机分支遗漏。
+        for code in list(positions):
+            position = positions.get(code)
+            row = rows_by_code_date.get((code, day))
+            if position is None or row is None or code in exited_today:
+                continue
+            if row["is_suspended"]:
+                continue
+            open_price = float(row["open"])
+            low_price = float(row["low"])
+            high_price = float(row["high"])
+            if not position["breakeven_active"] and high_price >= position["buy_price"] * (1 + BREAKEVEN_TRIGGER_PCT):
+                position["breakeven_active"] = True
+            stop_price = (
+                position["buy_price"] * (1 + BREAKEVEN_STOP_PCT)
+                if position["breakeven_active"]
+                else position["buy_price"] * (1 - INITIAL_STOP_PCT)
+            )
+            fallback_reason = None
+            fallback_price = None
+            fallback_mode = "trigger"
+            if open_price <= stop_price:
+                fallback_reason = "保本止损" if position["breakeven_active"] else "硬止损"
+                fallback_price = open_price
+                fallback_mode = "open"
+            elif low_price <= stop_price:
+                fallback_reason = "保本止损" if position["breakeven_active"] else "硬止损"
+                fallback_price = stop_price
+            elif open_price >= position["target_price"]:
+                fallback_reason = "目标止盈18%"
+                fallback_price = open_price
+                fallback_mode = "open"
+            elif high_price >= position["target_price"]:
+                fallback_reason = "目标止盈18%"
+                fallback_price = position["target_price"]
+            if fallback_reason is not None and fallback_price is not None:
+                if not row["locked_limit_down"]:
+                    cash, trade = _close_position(
+                        position,
+                        day,
+                        fallback_price,
+                        fallback_reason,
+                        fallback_mode,
+                    )
+                    trades.append(trade)
+                    del positions[code]
+                    exited_today.add(code)
+
         candidates = sorted(
             entries_by_date.get(day, []),
             key=lambda item: (-item["strength"], item["code"]),
@@ -306,11 +358,13 @@ def backtest_volume_pullback(
                 continue
 
             marked_equity = _mark_to_market(cash, positions)
-            budget = min(cash, marked_equity * MAX_POSITION_PCT)
-            buy_price = float(row["close"]) * (1 + SLIPPAGE)
+            budget = min(cash, marked_equity * MAX_POSITION_PCT, 200_000)
+            buy_price = float(row["open"]) * (1 + SLIPPAGE)
             quantity = int(
                 budget / (buy_price * (1 + BUY_COMMISSION) * LOT_SIZE)
             ) * LOT_SIZE
+            while quantity > 0 and quantity * buy_price * (1 + BUY_COMMISSION) > budget:
+                quantity -= LOT_SIZE
             if quantity <= 0:
                 continue
             entry_cost = quantity * buy_price * (1 + BUY_COMMISSION)
@@ -326,23 +380,104 @@ def backtest_volume_pullback(
                 "breakeven_active": False,
                 "pending_exit": None,
                 "last_close": float(row["close"]),
+                "highest": float(row["high"]),
                 "start_date": candidate["start_date"],
                 "start_return_pct": candidate["start_return_pct"] * 100,
                 "start_volume_ratio": candidate["start_volume_ratio"],
                 "strength": candidate["strength"],
             }
-            signal_log.append({
-                "date": day.date().isoformat(),
-                "code": code,
-                "action": "buy",
-                "price": round(buy_price, 4),
-                "reason": "T+1收盘确认转强",
-            })
+            position = positions[code]
+            if float(row["high"]) >= buy_price * (1 + BREAKEVEN_TRIGGER_PCT):
+                position["breakeven_active"] = True
+            if _is_extreme_stagnation(row):
+                position["pending_exit"] = "高位放量滞涨"
+            stop_price = buy_price * (1 - INITIAL_STOP_PCT)
+            same_day_exit_reason = None
+            same_day_exit_price = None
+            if float(row["open"]) <= stop_price:
+                same_day_exit_reason = "硬止损"
+                same_day_exit_price = float(row["open"])
+            elif float(row["low"]) <= stop_price:
+                same_day_exit_reason = "硬止损"
+                same_day_exit_price = stop_price
+            elif float(row["open"]) >= position["target_price"]:
+                same_day_exit_reason = "目标止盈18%"
+                same_day_exit_price = float(row["open"])
+            elif float(row["high"]) >= position["target_price"]:
+                same_day_exit_reason = "目标止盈18%"
+                same_day_exit_price = position["target_price"]
+            if same_day_exit_reason is not None and same_day_exit_price is not None:
+                if not row["locked_limit_down"]:
+                    cash, trade = _close_position(
+                        position,
+                        day,
+                        same_day_exit_price,
+                        same_day_exit_reason,
+                        "open" if same_day_exit_price == float(row["open"]) else "trigger",
+                    )
+                    trades.append(trade)
+                    del positions[code]
+                    exited_today.add(code)
+            if code not in exited_today:
+                signal_log.append({
+                    "date": day.date().isoformat(),
+                    "code": code,
+                    "action": "buy",
+                    "price": round(buy_price, 4),
+                    "reason": "T+2次日开盘确认转强",
+                })
 
         equity_curve.append({
             "date": day.date().isoformat(),
             "equity": round(_mark_to_market(cash, positions), 2),
         })
+
+    # 回测结束前收口：只对已触发但主退出分支未成交的持仓做确定性兜底。
+    if calendar:
+        final_day = calendar[-1]
+        final_row_by_code = {
+            code: rows_by_code_date.get((code, final_day))
+            for code in list(positions)
+        }
+        for code in list(positions):
+            position = positions[code]
+            row = final_row_by_code.get(code)
+            if row is None:
+                continue
+            if not position["breakeven_active"] and position["highest"] >= position["buy_price"] * (1 + BREAKEVEN_TRIGGER_PCT):
+                position["breakeven_active"] = True
+            reason = None
+            exit_price = None
+            exit_mode = "trigger"
+            if position["breakeven_active"]:
+                stop_price = position["buy_price"] * (1 + BREAKEVEN_STOP_PCT)
+            else:
+                stop_price = position["buy_price"] * (1 - INITIAL_STOP_PCT)
+            if position["highest"] >= position["target_price"]:
+                reason = "目标止盈18%"
+                exit_price = position["target_price"]
+            elif position["breakeven_active"] and float(row["close"]) <= position["buy_price"] * (1 + BREAKEVEN_STOP_PCT):
+                reason = "保本止损"
+                exit_price = float(row["close"])
+                exit_mode = "trigger"
+            elif float(row["low"]) <= stop_price:
+                reason = "保本止损" if position["breakeven_active"] else "硬止损"
+                exit_price = stop_price
+            elif position.get("pending_exit"):
+                reason = position["pending_exit"]
+                exit_price = float(row["open"])
+                exit_mode = "open"
+            if reason is not None and exit_price is not None:
+                if not row["locked_limit_down"]:
+                    cash, trade = _close_position(
+                        position,
+                        final_day,
+                        exit_price,
+                        reason,
+                        exit_mode,
+                    )
+                    trades.append(trade)
+                    del positions[code]
 
     metrics = _performance_metrics(initial_capital, equity_curve, trades)
     open_positions = [
@@ -433,13 +568,16 @@ def _find_entry_signals(
     entries: dict[pd.Timestamp, list[dict[str, Any]]] = {}
     signal_count = 0
     for code, rows in by_code.items():
-        for t_index in range(60, len(rows) - 1):
+        for t_index in range(60, len(rows) - 2):
             setup = _find_pullback_setup(rows, t_index)
             next_day = rows[t_index + 1]
+            execution_day = rows[t_index + 2]
             if (
                 setup is None
                 or not next_day["eligible"]
+                or not execution_day["eligible"]
                 or calendar_index[next_day["date"]] != calendar_index[rows[t_index]["date"]] + 1
+                or calendar_index[execution_day["date"]] != calendar_index[next_day["date"]] + 1
             ):
                 continue
             if not _is_valid_confirmation(rows[t_index], next_day):
@@ -449,11 +587,13 @@ def _find_entry_signals(
                 **setup,
                 "code": code,
                 "signal_date": next_day["date"].date().isoformat(),
-                "close": float(next_day["close"]),
-                "turnover_rate": float(next_day["turnover_rate"]),
-                "volume_ratio": float(next_day["volume_ratio"]),
+                "execution_date": execution_day["date"].date().isoformat(),
+                "close": float(execution_day["close"]),
+                "turnover_rate": float(execution_day["turnover_rate"]),
+                "volume_ratio": float(execution_day["volume_ratio"]),
+                "open": float(execution_day["open"]),
             }
-            entries.setdefault(next_day["date"], []).append(candidate)
+            entries.setdefault(execution_day["date"], []).append(candidate)
             signal_count += 1
     return entries, signal_count
 

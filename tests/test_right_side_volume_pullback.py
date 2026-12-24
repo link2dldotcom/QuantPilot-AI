@@ -128,7 +128,7 @@ def test_breakeven_stop_activates_after_profit_threshold_is_seen():
     buy_reference = fixture.iloc[82]["close"] * 1.001
     activation_day = (
         buy_reference * 1.01,
-        buy_reference * 1.11,
+        buy_reference * 1.12,
         buy_reference * 1.00,
         buy_reference * 1.08,
         100_000,
@@ -155,7 +155,7 @@ def test_eighteen_percent_target_exits_at_target_price():
     buy_reference = fixture.iloc[82]["close"] * 1.001
     target_day = (
         buy_reference * 1.04,
-        buy_reference * 1.20,
+        buy_reference * 1.25,
         buy_reference * 1.03,
         buy_reference * 1.10,
         100_000,
@@ -166,7 +166,7 @@ def test_eighteen_percent_target_exits_at_target_price():
     assert result["trade_count"] == 1
     assert result["trades"][0]["exit_reason"] == "目标止盈18%"
     assert result["trades"][0]["sell_price"] == pytest.approx(
-        buy_reference * 1.18 * 0.999,
+        result["trades"][0]["buy_price"] * 1.18 * 0.999,
         abs=0.0001,
     )
 
@@ -230,7 +230,9 @@ def test_local_pool_backtest_skips_and_reports_unavailable_universe_filters():
         "is_limit_up",
         "is_limit_down",
     ]
-    bars = _market_bars().drop(columns=unavailable_fields)
+    bars = _market_bars(after_entry=[
+        (10.0, 10.2, 9.9, 10.1, 100_000, 2),
+    ]).drop(columns=unavailable_fields)
 
     result = backtest_volume_pullback(
         bars,
@@ -245,6 +247,17 @@ def test_local_pool_backtest_skips_and_reports_unavailable_universe_filters():
 
 def test_screener_returns_latest_confirmed_signal_and_omits_stale_buy_signal():
     bars = _market_bars()
+    later_day = pd.Timestamp(bars.iloc[-1]["date"]) + pd.offsets.BDay(1)
+    later_row = _row(
+        later_day,
+        10.0,
+        10.2,
+        9.9,
+        10.1,
+        100_000,
+        2,
+    )
+    bars = pd.concat([bars, pd.DataFrame([later_row])], ignore_index=True)
     bars["float_mv"] = 1
     bars["listing_date"] = pd.Timestamp("2024-04-20")
     for column in ("is_st", "is_delisting", "is_suspended", "is_limit_up", "is_limit_down"):
@@ -258,10 +271,11 @@ def test_screener_returns_latest_confirmed_signal_and_omits_stale_buy_signal():
     assert result["watch_count"] == 0
     candidate = result["candidates"][0]
     assert candidate["status"] == "buyable"
-    assert candidate["signal_date"] == result["as_of_date"]
+    assert candidate["signal_date"] == "2024-04-25"
+    assert candidate["execution_date"] == result["as_of_date"]
     assert candidate["code"] == "600001"
-    assert candidate["volume_ratio"] >= 1.3
-    assert 3.5 <= candidate["turnover_rate"] <= 7.5
+    assert 0.3 <= candidate["volume_ratio"] <= 1.0
+    assert 1.5 <= candidate["turnover_rate"] <= 7.5
     assert "skipped_filters" not in result
 
     later_bar = {
@@ -303,20 +317,24 @@ def test_screener_marks_latest_pullback_setup_as_watch():
 
 
 def test_backtest_uses_pre_start_bars_only_as_indicator_warmup():
-    bars = _market_bars()
+    bars = _market_bars(after_entry=[
+        (10.0, 10.2, 9.9, 10.1, 100_000, 2),
+    ])
     start_date = bars.iloc[82]["date"].date().isoformat()
 
     result = backtest_volume_pullback(bars, trade_start_date=start_date)
 
     assert result["signal_count"] == 1
     assert result["equity_curve"][0]["date"] == start_date
-    assert result["open_positions"][0]["entry_date"] == start_date
+    assert result["open_positions"][0]["entry_date"] == bars.iloc[83]["date"].date().isoformat()
 
 
 def test_portfolio_limits_holdings_and_single_name_weight():
     bars = pd.concat(
         [
-            _market_bars().assign(code=f"60000{index}")
+            _market_bars(after_entry=[
+                (10.0, 10.2, 9.9, 10.1, 100_000, 2),
+            ]).assign(code=f"60000{index}")
             for index in range(1, 7)
         ],
         ignore_index=True,

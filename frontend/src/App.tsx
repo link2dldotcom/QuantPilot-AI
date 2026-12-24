@@ -1632,7 +1632,7 @@ function App() {
       setBacktestResult(recommendation.backtest)
       const totalProfit = recommendation.backtest.ending_equity - recommendation.backtest.initial_capital
       const profitLabel = `${totalProfit >= 0 ? '+' : '-'}${formatMoney(Math.abs(totalProfit))}`
-      setNotice(`历史区间测试${recommendation.tested_combinations}组条件，收益最高为买入总分≥${recommendation.entry_score_threshold}、卖出总分<${recommendation.exit_score_threshold}，总收益${profitLabel}（${formatNumber(recommendation.backtest.total_return_pct)}%）；已应用条件并显示回测结果。历史表现可能过拟合，不代表未来收益。`)
+      setNotice(`未进行历史区间最优阈值搜索，已应用保守固定条件：买入总分≥${recommendation.entry_score_threshold}、卖出总分<${recommendation.exit_score_threshold}，当前区间回测总收益${profitLabel}（${formatNumber(recommendation.backtest.total_return_pct)}%）。请用独立样本外或Walk-forward验证，不代表未来收益。`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '回测条件推荐失败')
     } finally {

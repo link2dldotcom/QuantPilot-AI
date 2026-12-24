@@ -34,6 +34,12 @@ from app.long_term_strategy import (
     _win_rate,
     add_long_term_indicators,
 )
+from app.backtest_engine import (
+    buy_fill,
+    can_execute,
+    prepare_execution_bars,
+    sell_fill,
+)
 
 STRATEGY_NAME = "left_side_reversion"
 MIN_DAILY_BARS = 80
@@ -207,8 +213,15 @@ def _exit_reason(
     avg_cost = position["avg_cost"]
     quantity = position["quantity"]
 
-    if position["tranches"] >= 3 and close <= avg_cost * (1 - cfg["max_loss_pct"]):
-        return "系统性破位止损", 0
+    if position["tranches"] == 1:
+        hard_stop_price = position["price_1"] * (1 - cfg["max_loss_pct"])
+    elif position["tranches"] == 2:
+        hard_stop_price = (position.get("price_2") or avg_cost) * (1 - cfg["max_loss_pct"])
+    else:
+        hard_stop_price = avg_cost * (1 - cfg["max_loss_pct"])
+    if close <= hard_stop_price:
+        reason = "系统性破位止损" if position["tranches"] >= 3 else "分批持仓硬止损"
+        return reason, 0
     if index - position["first_index"] >= cfg["max_hold_days"]:
         ma20 = _number(row.get("ma20"))
         if ma20 is not None and close < ma20:
@@ -234,6 +247,7 @@ def _exit_reason(
 # 状态机（分析与回测共用）
 # ---------------------------------------------------------------------------
 def _simulate(data: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any]:
+    data = prepare_execution_bars(data)
     capital = float(cfg["initial_capital"])
     budget = capital * cfg["position_pct"]
     tranche_amounts = [budget * ratio for ratio in TRANCHES]
@@ -255,15 +269,21 @@ def _simulate(data: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any]:
         # ---- 1. 执行前一日收盘的委托 --------------------------------------
         if pending is not None and index >= warmup:
             if pending["side"] == "buy":
-                quantity = _affordable_quantity(pending["amount"], open_price, cfg["cost_rate"])
+                if not can_execute(row, "buy"):
+                    continue
+                quantity, fill_price, cost = buy_fill(
+                    cash,
+                    open_price,
+                    budget_ratio=pending["amount"] / capital,
+                    buy_commission=cfg["cost_rate"],
+                )
                 if quantity > 0:
-                    cost = quantity * open_price * (1 + cfg["cost_rate"])
                     cash -= cost
                     if position is None:
                         position = {
                             "quantity": quantity,
                             "invested": cost,
-                            "avg_cost": open_price,
+                            "avg_cost": fill_price,
                             "tranches": 1,
                             "price_1": open_price,
                             "price_2": None,
@@ -274,7 +294,7 @@ def _simulate(data: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any]:
                     else:
                         total_quantity = position["quantity"] + quantity
                         position["avg_cost"] = (
-                            position["avg_cost"] * position["quantity"] + open_price * quantity
+                            position["avg_cost"] * position["quantity"] + fill_price * quantity
                         ) / total_quantity
                         position["quantity"] = total_quantity
                         position["invested"] += cost
@@ -284,28 +304,44 @@ def _simulate(data: pd.DataFrame, cfg: dict[str, Any]) -> dict[str, Any]:
                     log.append({
                         "trade_date": trade_date.date().isoformat(),
                         "action": pending["action"],
-                        "price": _round(open_price),
+                        "price": _round(fill_price),
                         "detail": pending["detail"],
                     })
             elif pending["side"] == "sell" and position is not None:
+                if not can_execute(row, "sell"):
+                    equity_curve.append({
+                        "trade_date": trade_date.date().isoformat(),
+                        "equity": round(cash + (position["quantity"] * close_price if position else 0.0), 2),
+                    })
+                    continue
                 quantity = pending["quantity"] or position["quantity"]
                 quantity = min(quantity, position["quantity"])
                 if quantity > 0:
-                    cash += quantity * open_price * (1 - cfg["cost_rate"])
+                    old_quantity = position["quantity"]
+                    entry_cost_for_quantity = position["invested"] * quantity / old_quantity
+                    exit_price, proceeds = sell_fill(
+                        quantity,
+                        open_price,
+                        sell_commission=cfg["cost_rate"],
+                    )
+                    cash += proceeds
                     trade = _close_trade(
                         {"date": position["entry_date"], "price": position["avg_cost"]},
                         trade_date,
-                        open_price,
+                        exit_price,
                         quantity,
                         pending["reason"],
-                        cfg["cost_rate"],
+                        0.0,
                     )
+                    pnl = proceeds - entry_cost_for_quantity
+                    trade["pnl"] = round(pnl, 2)
+                    trade["return_pct"] = round(pnl / entry_cost_for_quantity * 100, 2)
                     trade["tranches"] = position["tranches"]
                     trades.append(trade)
                     log.append({
                         "trade_date": trade_date.date().isoformat(),
                         "action": "sell",
-                        "price": _round(open_price),
+                        "price": _round(exit_price),
                         "detail": pending["detail"],
                     })
                     position["quantity"] -= quantity
