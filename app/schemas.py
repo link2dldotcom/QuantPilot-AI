@@ -31,6 +31,7 @@ class ScanOut(BaseModel):
     signal: str
     factor_scores: dict[str, float | None]
     available_factors_weight_pct: float | None = None
+    coverage_group: Literal["full", "high", "medium", "low"] | None = None
     patterns: list[str] = Field(default_factory=list)
     explanation: list[str]
 

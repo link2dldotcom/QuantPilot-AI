@@ -45,6 +45,7 @@ type ScanResult = {
   signal?: string
   factor_scores?: Record<string, number | null>
   available_factors_weight_pct?: number
+  coverage_group?: 'full' | 'high' | 'medium' | 'low'
   metrics?: Record<string, number | null>
   patterns?: string[]
   explanation?: string[]
@@ -1123,6 +1124,10 @@ function App() {
       const bResult = scanResults.find((result) => result.symbol === b.symbol)
       const aScore = aResult?.status === 'ok' && typeof aResult.total_score === 'number' ? aResult.total_score : null
       const bScore = bResult?.status === 'ok' && typeof bResult.total_score === 'number' ? bResult.total_score : null
+      const coverageRank: Record<string, number> = { full: 4, high: 3, medium: 2, low: 1 }
+      const aCoverage = coverageRank[aResult?.coverage_group ?? ''] ?? 0
+      const bCoverage = coverageRank[bResult?.coverage_group ?? ''] ?? 0
+      if (aCoverage !== bCoverage) return bCoverage - aCoverage
 
       if (aScore === null && bScore === null) return a.symbol.localeCompare(b.symbol, 'zh-CN')
       if (aScore === null) return 1
@@ -1145,7 +1150,15 @@ function App() {
       const bySymbol = new Map(current.map((result) => [result.symbol, result]))
       results.forEach((result) => bySymbol.set(result.symbol, result))
       return [...bySymbol.values()].sort(
-        (left, right) => (right.total_score ?? -1) - (left.total_score ?? -1),
+        (left, right) => {
+          const coverageRank: Record<string, number> = { full: 4, high: 3, medium: 2, low: 1 }
+          const coverageDiff =
+            (coverageRank[right.coverage_group ?? ''] ?? 0)
+            - (coverageRank[left.coverage_group ?? ''] ?? 0)
+          return coverageDiff !== 0
+            ? coverageDiff
+            : (right.total_score ?? -1) - (left.total_score ?? -1)
+        },
       )
     })
   }
@@ -2100,7 +2113,7 @@ function App() {
                           <span aria-hidden="true">{stockScoreSort === 'asc' ? '↑' : stockScoreSort === 'desc' ? '↓' : '↕'}</span>
                         </button>
                       </th>
-                      <th>分组</th><th>持仓数量</th><th>成本价</th><th>操作</th>
+                      <th>分组</th><th>覆盖率</th><th>持仓数量</th><th>成本价</th><th>操作</th>
                     </tr></thead>
                     <tbody>
                       {sortedStocks.map((stock) => {
@@ -2110,6 +2123,7 @@ function App() {
                             <td><button className="stock-link" onClick={() => setSelectedSymbol(stock.symbol)}><strong>{stock.symbol}</strong><span>{stock.name ?? '—'}</span></button></td>
                             <td>{stockScan?.status === 'ok' && typeof stockScan.total_score === 'number' ? <ScoreBadge score={stockScan.total_score} /> : <span className="stock-score-empty">—</span>}</td>
                             <td><span className="group-pill">{stock.group === 'holding' ? '持仓' : '自选'}</span></td>
+                            <td>{stockScan?.status === 'ok' ? <span className={`coverage ${stockScan.available_factors_weight_pct === 100 ? 'full' : ''}`}>{stockScan.available_factors_weight_pct === undefined ? '—' : `${formatNumber(stockScan.available_factors_weight_pct, 0)}%`}</span> : <span className="muted">—</span>}</td>
                             <td>{formatNumber(stock.quantity, 0)}</td>
                             <td>{formatMoney(stock.cost_price)}</td>
                             <td>

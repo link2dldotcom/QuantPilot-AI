@@ -404,12 +404,19 @@ def test_scan_universe_supports_score_sort(monkeypatch):
         "600002": 40,
         "600003": None,
     }
+    coverages = {
+        "600001": ("full", 100),
+        "600002": ("medium", 70),
+        "600003": ("low", 40),
+    }
 
     def fake_scan_symbol(db, stock):
         score = scores[stock.symbol]
         result = {"symbol": stock.symbol}
         if score is not None:
             result["total_score"] = score
+            result["coverage_group"] = coverages[stock.symbol][0]
+            result["available_factors_weight_pct"] = coverages[stock.symbol][1]
         return result
 
     monkeypatch.setattr(services, "scan_symbol", fake_scan_symbol)
@@ -419,7 +426,7 @@ def test_scan_universe_supports_score_sort(monkeypatch):
     ] == ["600001", "600002", "600003"]
     assert [
         item["symbol"] for item in services.scan_universe(None, score_sort="asc")
-    ] == ["600002", "600001", "600003"]
+    ] == ["600001", "600002", "600003"]
 
     with pytest.raises(ValueError, match="score_sort"):
         services.scan_universe(None, score_sort="invalid")

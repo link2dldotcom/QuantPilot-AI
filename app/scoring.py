@@ -11,6 +11,20 @@ WEIGHTS = {
     "main_fund_flow": 10.0,
 }
 
+COVERAGE_GROUPS = (
+    (100.0, "full"),
+    (80.0, "high"),
+    (60.0, "medium"),
+    (0.0, "low"),
+)
+
+
+def coverage_group(available_weight: float) -> str:
+    for minimum, name in COVERAGE_GROUPS:
+        if available_weight >= minimum:
+            return name
+    return "low"
+
 
 def _clip(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
@@ -108,19 +122,21 @@ def score_latest(df: pd.DataFrame) -> dict:
 
     # Turnover: score relative activity, not raw turnover alone
     tr = row.get("turnover_relative")
-    if pd.isna(tr):
-        turnover = 7.5  # neutral midpoint when provider doesn't supply turnover
-        explanations.append("缺少换手率数据，换手因子按中性处理")
-    elif 1.0 <= float(tr) <= 1.8 and ret5 >= 0:
-        turnover = 15
-        explanations.append("换手活跃度提升且价格表现为正")
-    elif float(tr) > 2.0 and ret5 < 0:
-        turnover = 2
-        explanations.append("换手显著放大且价格下跌，警惕筹码松动")
-    elif 0.7 <= float(tr) <= 1.3:
-        turnover = 10
+    turnover = None
+    if pd.notna(tr):
+        tr = float(tr)
+        if 1.0 <= tr <= 1.8 and ret5 >= 0:
+            turnover = 15
+            explanations.append("换手活跃度提升且价格表现为正")
+        elif tr > 2.0 and ret5 < 0:
+            turnover = 2
+            explanations.append("换手显著放大且价格下跌，警惕筹码松动")
+        elif 0.7 <= tr <= 1.3:
+            turnover = 10
+        else:
+            turnover = 6
     else:
-        turnover = 6
+        explanations.append("缺少换手率数据，本次不计入换手因子")
 
     # Momentum
     r20 = float(row["return_20d"])
@@ -134,10 +150,11 @@ def score_latest(df: pd.DataFrame) -> dict:
     factor_scores = {
         "trend": trend * WEIGHTS["trend"] / 30,
         "volume_price": vp * WEIGHTS["volume_price"] / 25,
-        "turnover": turnover * WEIGHTS["turnover"] / 15,
         "momentum": momentum * WEIGHTS["momentum"] / 20,
         "risk": risk,
     }
+    if turnover is not None:
+        factor_scores["turnover"] = turnover * WEIGHTS["turnover"] / 15
 
     chip_change = row.get("chip_concentration_change_5d")
     if chip_change is not None and pd.notna(chip_change):
@@ -150,7 +167,7 @@ def score_latest(df: pd.DataFrame) -> dict:
         )
     else:
         chip_change = None
-        explanations.append("缺少近5日70%筹码集中度变化，本次按可用因子归一化")
+        explanations.append("缺少近5日70%筹码集中度变化，本次不计入该因子")
 
     flow_ratio = row.get("main_net_inflow_ratio_5d")
     if flow_ratio is not None and pd.notna(flow_ratio):
@@ -163,15 +180,14 @@ def score_latest(df: pd.DataFrame) -> dict:
         )
     else:
         flow_ratio = None
-        explanations.append("缺少近5日主力资金数据，本次按可用因子归一化")
+        explanations.append("缺少近5日主力资金数据，本次不计入该因子")
 
     available_weight = sum(WEIGHTS[name] for name in factor_scores)
-    normalization = 100 / available_weight
-    normalized_factor_scores = {
-        name: round(value * normalization, 2)
+    raw_factor_scores = {
+        name: round(value, 2)
         for name, value in factor_scores.items()
     }
-    total = round(sum(normalized_factor_scores.values()), 2)
+    total = round(sum(raw_factor_scores.values()), 2)
     patterns = identify_patterns(row)
     if patterns:
         explanations.append(
@@ -197,7 +213,7 @@ def score_latest(df: pd.DataFrame) -> dict:
             f"5日/20日均量比{vr:.2f}；近5日涨跌{ret5:+.2f}%"
         ),
         "turnover": (
-            "换手率数据缺失，按中性分处理"
+            "换手率数据缺失，本次未计入该因子"
             if pd.isna(tr)
             else f"当日换手率相对20日均值{float(tr):.2f}倍"
         ),
@@ -217,9 +233,10 @@ def score_latest(df: pd.DataFrame) -> dict:
 
     return {
         "total_score": total,
-        "factor_scores": normalized_factor_scores,
+        "factor_scores": raw_factor_scores,
         "factor_details": factor_details,
         "available_factors_weight_pct": round(available_weight, 2),
+        "coverage_group": coverage_group(available_weight),
         "signal": signal,
         "patterns": patterns,
         "explanation": explanations,

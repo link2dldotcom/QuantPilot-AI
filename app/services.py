@@ -18,6 +18,7 @@ from app.data_provider import (
     latest_completed_daily_end_date,
 )
 from app.indicators import add_indicators
+from app.scoring import coverage_group as scoring_coverage_group
 from app.scoring import score_latest
 from app.models import Stock
 from app.market_filter import BENCHMARK_INDEX_CODE
@@ -291,12 +292,18 @@ def _score_bars(symbol: str, name: str | None, bars):
     enriched = add_indicators(bars)
     result = score_latest(enriched)
     latest_date = enriched.iloc[-1]["trade_date"]
+    coverage = result.get("coverage_group")
+    if coverage is None:
+        coverage = scoring_coverage_group(
+            float(result.get("available_factors_weight_pct") or 0)
+        )
     return {
         "symbol": symbol, "name": name, "status": "ok",
         "trade_date": str(latest_date), "close": result["metrics"]["close"],
         "total_score": result["total_score"], "signal": result["signal"],
         "factor_scores": result["factor_scores"], "metrics": result["metrics"],
         "available_factors_weight_pct": result["available_factors_weight_pct"],
+        "coverage_group": coverage,
         "patterns": result["patterns"],
         "explanation": result["explanation"],
     }, result, latest_date
@@ -489,7 +496,14 @@ def board_top_stocks(db, board: str, limit: int = 10):
             result["board"] = board_name
             scored.append(result)
 
-    scored.sort(key=lambda result: (-result["total_score"], result["symbol"]))
+    coverage_rank = {"full": 4, "high": 3, "medium": 2, "low": 1}
+    scored.sort(
+        key=lambda result: (
+            -coverage_rank.get(result.get("coverage_group"), 0),
+            -result["total_score"],
+            result["symbol"],
+        )
+    )
     qualified = [result for result in scored if result["total_score"] > 80]
     selected = qualified[:limit]
     if selected:
@@ -506,7 +520,7 @@ def board_top_stocks(db, board: str, limit: int = 10):
         "error_count": len(failures),
         "failures": failures[:10],
         "managed_stock_count": len(selected),
-        "data_scope": f"仅筛选「{board_name}」板块当前在市股票，排除ST及退市标记；每次从行情源获取板块成分股和日线，不读取或更新本地历史行情。入选结果自动加入股票管理列表。筹码和主力资金等补充因子不使用本地缓存，按可用因子归一化",
+        "data_scope": f"仅筛选「{board_name}」板块当前在市股票，排除ST及退市标记；每次从行情源获取板块成分股和日线，不读取或更新本地历史行情。入选结果自动加入股票管理列表。评分按覆盖权重直接求和，缺失因子不计分、不归一化；列表按因子覆盖率分组。",
         "stocks": selected,
     }
 
@@ -516,23 +530,22 @@ def scan_universe(db, symbol: str | None = None, score_sort: str = "desc"):
         raise ValueError("score_sort must be 'asc' or 'desc'")
     stocks = get_stocks(db, symbol)
     results = [scan_symbol(db, stock) for stock in stocks]
-    if score_sort == "asc":
-        return sorted(
-            results,
-            key=lambda x: (
-                x.get("total_score") is None,
-                x.get("total_score", 0),
-                x.get("symbol", ""),
-            ),
+    coverage_rank = {"full": 4, "high": 3, "medium": 2, "low": 1}
+
+    def sort_key(item):
+        coverage = coverage_rank.get(item.get("coverage_group"), 0)
+        score = item.get("total_score")
+        if score is None:
+            score_key = -1
+        else:
+            score_key = score if score_sort == "asc" else -score
+        return (
+            -coverage,
+            score_key,
+            item.get("symbol", ""),
         )
-    return sorted(
-        results,
-        key=lambda x: (
-            x.get("total_score") is None,
-            -(x.get("total_score") or 0),
-            x.get("symbol", ""),
-        ),
-    )
+
+    return sorted(results, key=sort_key)
 
 
 def _analysis_pool_advice(analysis: dict, stock) -> dict:

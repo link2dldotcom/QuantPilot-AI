@@ -504,6 +504,7 @@ def test_cached_sector_score_does_not_persist_scan_but_regular_scan_does(monkeyp
         "factor_scores": {},
         "metrics": {"close": 10.0},
         "available_factors_weight_pct": 100,
+        "coverage_group": "full",
         "patterns": [],
         "explanation": [],
     }

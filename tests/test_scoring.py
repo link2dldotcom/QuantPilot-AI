@@ -23,6 +23,9 @@ def test_indicator_and_score_returns_valid_range():
         "trend", "volume_price", "turnover", "momentum", "risk"
     }
     assert result["available_factors_weight_pct"] == 80
+    assert result["coverage_group"] == "high"
+    assert sum(result["factor_scores"].values()) == result["total_score"]
+    assert "turnover" in result["factor_scores"]
     assert sum(result["factor_scores"].values()) == result["total_score"]
     assert result["metrics"]["chip_concentration_70_change_5d_pct_points"] is None
     assert result["metrics"]["main_net_inflow_ratio_5d_pct"] is None
@@ -48,6 +51,7 @@ def test_score_includes_chip_and_fund_flow_factors():
     result = score_latest(add_indicators(frame))
 
     assert result["available_factors_weight_pct"] == 100
+    assert result["coverage_group"] == "full"
     assert set(result["factor_scores"]) == {
         "trend", "volume_price", "turnover", "momentum", "risk",
         "chip_concentration", "main_fund_flow",
@@ -55,6 +59,28 @@ def test_score_includes_chip_and_fund_flow_factors():
     assert result["metrics"]["chip_concentration_70_change_5d_pct_points"] == -1
     assert result["metrics"]["main_net_inflow_5d"] == 50
     assert result["metrics"]["main_net_inflow_ratio_5d_pct"] == 1
+    assert sum(result["factor_scores"].values()) == result["total_score"]
+
+
+def test_missing_turnover_is_not_counted_as_neutral_factor():
+    dates = pd.date_range("2025-01-01", periods=100, freq="B")
+    close = [10 + i * 0.03 for i in range(100)]
+    frame = pd.DataFrame({
+        "trade_date": dates.date,
+        "open": close,
+        "high": [x * 1.01 for x in close],
+        "low": [x * 0.99 for x in close],
+        "close": close,
+        "volume": [100000 + i * 100 for i in range(100)],
+    })
+
+    result = score_latest(add_indicators(frame))
+
+    assert "turnover" not in result["factor_scores"]
+    assert "chip_concentration" not in result["factor_scores"]
+    assert "main_fund_flow" not in result["factor_scores"]
+    assert result["available_factors_weight_pct"] == 70
+    assert result["coverage_group"] == "medium"
     assert sum(result["factor_scores"].values()) == result["total_score"]
 
 
